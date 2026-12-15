@@ -1,10 +1,11 @@
 {
-  "extends": ["@tsconfig/node20", "@tsconfig/strictest"],
+  "extends": ["@tsconfig/node22", "@tsconfig/strictest"],
   "compilerOptions": {
-    "sourceMap": true,
-    "declaration": true,
-    "declarationMap": true,
     "verbatimModuleSyntax": true,
+    "sourceMap": true,
+    "inlineSources": true,
+    "rootDir": "src",
     "outDir": "dist"
-  }
+  },
+  "include": ["src"]
 }

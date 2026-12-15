@@ -1,7 +1,7 @@
 {
   "name": "@dlenroc/appium-grid-plugin",
   "version": "0.3.3",
-  "description": "A plugin for registering Appium as a node in Selenium Grid 4",
+  "description": "Registers Appium as a node in Selenium Grid 4",
   "keywords": [
     "grid",
     "appium",
@@ -12,37 +12,32 @@
   "author": "Corneliu Duplachi",
   "type": "module",
   "main": "./dist/GridPlugin.js",
-  "types": "./dist/GridPlugin.d.ts",
   "files": [
     "dist"
   ],
   "scripts": {
-    "prepare": "pkgroll --clean-dist --sourcemap"
+    "build": "tsc",
+    "prepare": "npm run build"
   },
   "dependencies": {
-    "@appium/base-plugin": "^3.0.2",
-    "@appium/support": "^7.0.1",
-    "@types/express": "^5.0.3",
-    "@types/lodash.ismatch": "^4.4.9",
-    "@types/supertest": "^6.0.3",
-    "exit-hook": "^4.0.0",
-    "lodash.ismatch": "^4.4.0",
-    "supertest": "^7.1.4",
-    "systeminformation": "^5.27.8",
-    "zeromq": "^6.5.0"
+    "@appium/base-driver": "^11.0.3",
+    "@appium/base-plugin": "^4.0.3",
+    "@appium/support": "^8.0.3"
   },
   "devDependencies": {
-    "@dlenroc/appium-roku-driver": "^0.13.1",
-    "@tsconfig/node20": "^20.1.6",
-    "@tsconfig/strictest": "^2.0.5",
-    "pkgroll": "^2.15.4",
-    "typescript": "^5.9.2"
+    "@appium/types": "^3.1.0",
+    "@tsconfig/node22": "^22.0.8",
+    "@tsconfig/strictest": "^2.0.9",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "appium": "^4.1.0",
+    "typescript": "^5.9.3"
   },
   "peerDependencies": {
-    "appium": "^2.3.0 || ^3.0.0"
+    "appium": "^4.0.0"
   },
   "engines": {
-    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "appium": {
     "pluginName": "grid",
@@ -50,30 +45,43 @@
     "schema": {
       "type": "object",
       "properties": {
-        "external-url": {
+        "hub": {
           "type": "string",
-          "description": "Node external URL",
-          "default": "http://127.0.0.1:4723"
-        },
-        "publish-events": {
-          "type": "string",
-          "description": "Connection string for publishing events to the Selenium Grid Event Bus via ZeroMQ's PUB socket",
-          "default": "tcp://127.0.0.1:4443"
+          "description": "Selenium Grid hub URL or host, e.g. grid.local (http://grid.local:4444). Default: 127.0.0.1"
         },
         "stereotype": {
-          "appiumCliTransformer": "json",
-          "type": "string",
-          "description": "Node stereotype(s), ex: [{ \"appium:platformName\": \"Android\" }]"
+          "type": "object",
+          "description": "Capabilities Selenium Grid matches requests against, as JSON or a JSON file path, e.g. {\"platformName\":\"Android\"}"
         },
-        "heartbeat-period": {
-          "type": "number",
-          "description": "Node heartbeat period in milliseconds",
-          "default": 60000
+        "slots": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "appiumCliTransformer": "json",
+          "description": "Ways to request this device, instead of a stereotype: a list of {\"stereotype\": {...}, \"capabilities\": {...}}, or a JSON file path with it"
+        },
+        "registration-secret": {
+          "type": "string",
+          "description": "The hub's --registration-secret"
+        },
+        "external-url": {
+          "type": "string",
+          "description": "URL Selenium Grid uses to reach this Appium server. Default: Appium's own address"
         },
         "session-timeout": {
-          "type": "number",
-          "description": "Node session timeout in milliseconds",
-          "default": 300000
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "Seconds Selenium Grid waits for this node to answer. Default: 300"
+        },
+        "event-bus": {
+          "type": "string",
+          "description": "Selenium Grid event bus address, the hub's --subscribe-events. Default: tcp://<hub host>:4443"
+        },
+        "url": {
+          "type": "string",
+          "description": "Selenium Grid URL that clients use, for BiDi webSocketUrl. Default: the hub URL when --plugin-grid-hub is set"
         }
       }
     }

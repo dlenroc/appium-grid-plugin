@@ -1,51 +1,197 @@
-import type { Constraints, Driver } from '@appium/base-plugin';
+import type { AppiumServer, ServerArgs } from '@appium/types';
+import { isProtocolResponseEnvelope } from '@appium/base-driver';
 import { BasePlugin } from '@appium/base-plugin';
-import type { Application } from 'express';
-import { Node } from './Node.js';
+import { net, util } from '@appium/support';
+import os from 'node:os';
+import { Node, type AppiumDriver, type SlotOptions, type W3CCapabilities } from './Node.js';
+import type { Capabilities } from './types.js';
+
+type AppiumStatus = { build?: { version?: string } };
+
+type GridArgs = {
+  hub?: string;
+  externalUrl?: string;
+  eventBus?: string;
+  registrationSecret?: string;
+  url?: string;
+  stereotype?: Capabilities;
+  slots?: unknown[];
+  sessionTimeout?: number;
+};
 
 export class GridPlugin extends BasePlugin {
-  private static node: Node;
+  static #node: Node | undefined;
 
-  static updateServer(app: Application, _: unknown, args: any) {
-    const prefix = args.basePath;
-    const externalUri = args.plugin.grid.externalUrl;
-    const heartbeatPeriod = args.plugin.grid.heartbeatPeriod;
-    const sessionTimeout = args.plugin.grid.sessionTimeout;
-    const publishEvents = args.plugin.grid.publishEvents;
-    const stereotypes = Array.isArray(args.plugin.grid.stereotype)
-      ? args.plugin.grid.stereotype.length
-        ? args.plugin.grid.stereotype
-        : [{}]
-      : [args.plugin.grid.stereotype ?? {}];
+  static override newMethodMap = {
+    '/session/:sessionId/se/file': {
+      POST: {
+        command: 'uploadFile',
+        payloadParams: { required: ['file'] },
+        neverProxy: true,
+      },
+    },
+    '/session/:sessionId/se/event': {
+      POST: {
+        command: 'fireSessionEvent',
+        payloadParams: { required: ['eventType'], optional: ['payload'] },
+        neverProxy: true,
+      },
+    },
+  } as const;
 
-    GridPlugin.node = new Node(app, {
-      prefix,
+  static async updateServer(
+    _app: unknown,
+    server: AppiumServer,
+    args: Partial<ServerArgs>
+  ): Promise<void> {
+    const grid = gridArgs((args as { plugin?: { grid?: Record<string, unknown> } }).plugin?.grid);
+    const hub = hubUrl(grid.hub ?? '127.0.0.1');
+    const slots = slotOptions(grid);
+    const host = nodeHost(args.address, hub.hostname);
+    const externalUri =
+      grid.externalUrl ??
+      `${server.isSecure() ? 'https' : 'http'}://${net.formatHostnameForUrl(host)}:${
+        args.port ?? 4723
+      }${server.basePath}`;
+
+    GridPlugin.#node = new Node(server, {
+      basePath: server.basePath,
       externalUri,
-      publishEvents,
-      stereotypes,
-      heartbeatPeriod,
-      sessionTimeout,
+      eventBus: grid.eventBus ?? `tcp://${hub.hostname}:4443`,
+      registrationSecret: grid.registrationSecret ?? '',
+      gridUrl: grid.url ?? (grid.hub && hub.href),
+      slots,
+      sessionTimeout: (grid.sessionTimeout ?? 300) * 1000,
     });
   }
 
-  async getStatus(next: () => Promise<Record<string, unknown>>) {
-    return {
-      ...(await next()),
-      node: GridPlugin.node.getStatus(),
-    };
+  async getStatus(next: () => Promise<AppiumStatus>, driver: AppiumDriver) {
+    const status = await next();
+    GridPlugin.#node?.attach(driver, status.build?.version);
+    GridPlugin.#node?.reconcile();
+    return { ...status, node: GridPlugin.#node?.getStatus() };
   }
 
-  async deleteSession(next: () => unknown, _: unknown, sessionId: string) {
+  async createSession(
+    next: () => Promise<unknown>,
+    driver: AppiumDriver,
+    capabilities: W3CCapabilities
+  ) {
+    GridPlugin.#node?.attach(driver);
+    const result = await next();
+
+    // `--session-override` deletes older sessions without calling plugins.
+    GridPlugin.#node?.reconcile();
+
+    const value = isProtocolResponseEnvelope(result) ? result.value : result;
+    if (Array.isArray(value) && typeof value[0] === 'string') {
+      GridPlugin.#node?.onSessionCreated(value[0], capabilities, value[1] ?? {});
+    }
+
+    return result;
+  }
+
+  async uploadFile(
+    _next: () => Promise<unknown>,
+    _driver: unknown,
+    file: string,
+    sessionId: string
+  ) {
+    return GridPlugin.#node?.uploadFile(sessionId, file);
+  }
+
+  async fireSessionEvent(
+    _next: () => Promise<unknown>,
+    _driver: unknown,
+    eventType: string,
+    payload: unknown,
+    sessionId: string
+  ) {
+    return GridPlugin.#node?.fireSessionEvent(sessionId, eventType, payload);
+  }
+
+  async deleteSession(next: () => Promise<unknown>, _driver: unknown, sessionId: string) {
     try {
       return await next();
     } finally {
-      await GridPlugin.node.deleteSession(sessionId);
+      GridPlugin.#node?.onSessionClosed(sessionId, 'QUIT_COMMAND');
     }
   }
 
-  async onUnexpectedShutdown(driver: Driver<Constraints>) {
+  async onUnexpectedShutdown(driver: { sessionId?: string | null }, cause?: Error) {
     if (driver.sessionId) {
-      await GridPlugin.node.deleteSession(driver.sessionId);
+      GridPlugin.#node?.onSessionClosed(
+        driver.sessionId,
+        /new command timeout/i.test(cause?.message ?? '') ? 'TIMEOUT' : 'QUIT_COMMAND'
+      );
     }
   }
+}
+
+/** Options come camelCased from the command line and kebab-cased from a config file. */
+function gridArgs(raw: Record<string, unknown> = {}): GridArgs {
+  const args = { ...raw };
+  for (const [name, value] of Object.entries(raw)) {
+    args[name.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase())] ??= value;
+  }
+
+  return args as GridArgs;
+}
+
+function hubUrl(hub: string): URL {
+  if (/^[a-z][\w+.-]*:\/\//i.test(hub)) {
+    return new URL(hub);
+  }
+
+  const url = new URL(`http://${hub}`);
+  if (!/:\d+$/.test(hub)) {
+    url.port = '4444';
+  }
+  return url;
+}
+
+function slotOptions(grid: GridArgs): SlotOptions[] {
+  if (grid.stereotype && grid.slots) {
+    throw new Error('The grid plugin takes either a stereotype or slots, not both');
+  }
+
+  if (!grid.stereotype && !grid.slots?.length) {
+    throw new Error('The grid plugin needs a stereotype or slots');
+  }
+
+  const slots = grid.slots ?? [{ stereotype: grid.stereotype }];
+  return slots.map((slot, index) => {
+    const where = grid.slots ? `slot ${index + 1}` : 'stereotype';
+    const { stereotype, capabilities = {}, ...rest } = util.isPlainObject(slot) ? slot : {};
+    const unknown = Object.keys(rest);
+    if (!util.isPlainObject(slot) || unknown.length) {
+      throw new Error(
+        `The grid plugin's ${where} takes only "stereotype" and "capabilities"` +
+          (unknown.length ? `, not ${unknown.map((it) => `"${it}"`).join(', ')}` : '')
+      );
+    }
+
+    if (!util.isPlainObject(stereotype) || !Object.keys(stereotype).length) {
+      throw new Error(`The grid plugin's ${where} needs a stereotype with capabilities`);
+    }
+
+    if (!util.isPlainObject(capabilities)) {
+      throw new Error(`The grid plugin's ${where} has capabilities that are not an object`);
+    }
+
+    return { stereotype, capabilities };
+  });
+}
+
+function nodeHost(address: string | undefined, hubHost: string): string {
+  if (address && address !== '0.0.0.0' && address !== '::') {
+    return address;
+  }
+
+  const localHub = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hubHost);
+  const external = Object.values(os.networkInterfaces())
+    .flat()
+    .find((it) => it?.family === 'IPv4' && !it.internal)?.address;
+
+  return localHub || !external ? '127.0.0.1' : external;
 }
