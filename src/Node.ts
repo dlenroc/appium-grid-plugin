@@ -957,7 +957,8 @@ function requestStatus(url: string): Promise<void> {
     const get = url.startsWith('https:') ? https.get : http.get;
     const req = get(url, { rejectUnauthorized: false, timeout: 5_000 }, (res) => {
       res.resume();
-      res.once('end', () => resolve());
+      // 'close' also comes when the answer is cut off, without 'end'.
+      res.once('close', () => resolve());
     });
     req.once('timeout', () => req.destroy());
     req.once('error', () => resolve());
