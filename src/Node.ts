@@ -12,7 +12,7 @@ import os from 'node:os';
 import type { Duplex } from 'node:stream';
 import { EventPublisher } from './EventPublisher.js';
 import type * as Health from './health.js';
-import { NodeHealth, type HealthStatus } from './NodeHealth.js';
+import { messageOf, NodeHealth, type HealthStatus } from './NodeHealth.js';
 import { matchingSlot, slotCapabilities, withSlotCapabilities } from './slots.js';
 import type { Capabilities, NodeStatus, SessionClosedReason, Slot } from './types.js';
 
@@ -972,10 +972,6 @@ export class Node {
 
 function w3cError(res: Response, status: number, error: string, message: string): void {
   res.status(status).json({ value: { error, message, stacktrace: '' } });
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

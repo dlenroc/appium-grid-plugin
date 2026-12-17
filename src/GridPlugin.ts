@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { HealthSetup } from './health.js';
 import { Node, type AppiumDriver, type SlotOptions, type W3CCapabilities } from './Node.js';
+import { messageOf } from './NodeHealth.js';
 import type { Capabilities } from './types.js';
 
 type AppiumStatus = { build?: { version?: string } };
@@ -170,8 +171,9 @@ async function loadHealth(file: string): Promise<HealthSetup> {
   try {
     module = (await import(pathToFileURL(path.resolve(file)).href)) as typeof module;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`The grid plugin could not load the health module ${file}: ${message}`);
+    throw new Error(
+      `The grid plugin could not load the health module ${file}: ${messageOf(error)}`
+    );
   }
 
   if (typeof module.default !== 'function') {
