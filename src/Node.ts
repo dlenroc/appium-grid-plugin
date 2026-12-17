@@ -252,6 +252,11 @@ export class Node {
     }
 
     const fromGrid = this.#gridRequests.get(request);
+    if (fromGrid) {
+      // Before Selenium Grid sees the capabilities: in the event, the slot and the response.
+      this.#rewriteWebSocketUrl(sessionId, capabilities);
+    }
+
     let slot = fromGrid?.slot;
     const requested = fromGrid?.requested ?? { ...request.firstMatch?.[0], ...request.alwaysMatch };
 
@@ -524,7 +529,6 @@ export class Node {
         return;
       }
 
-      this.#rewriteWebSocketUrl(sessionId, sessionCapabilities);
       const downstream = { value: { sessionId, capabilities: sessionCapabilities } };
 
       res.json({
