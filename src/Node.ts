@@ -418,7 +418,8 @@ export class Node {
 
     router.delete(route('/session/:sessionId'), async (req: Request, res: Response) => {
       const id = String(req.params['sessionId']);
-      if (!this.#findSlot(id) && !this.#appium?.sessionExists(id)) {
+      // As Appium answers, also while the session's afterTest hooks run: Appium has dropped it.
+      if (!this.#appium?.sessionExists(id)) {
         w3cError(res, 404, 'invalid session id', `Cannot find session with id: ${id}`);
         return;
       }
