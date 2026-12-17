@@ -488,14 +488,15 @@ export class Node {
       }
     });
 
-    const request = this.#requestFor(slot, capabilities);
-    this.#gridRequests.set(request, { slot, requested: capabilities });
-    const create = async () =>
-      (await this.#execute('createSession', request)) as [string, Capabilities];
-
     let sessionId: string | undefined;
     let sessionCapabilities: Capabilities | undefined;
     try {
+      // Throws for capabilities that Appium rejects, e.g. a standard one inside appium:options.
+      const request = this.#requestFor(slot, capabilities);
+      this.#gridRequests.set(request, { slot, requested: capabilities });
+      const create = async () =>
+        (await this.#execute('createSession', request)) as [string, Capabilities];
+
       if (this.#health) {
         const result = await this.#health.startTest(capabilities, gridGaveUp.signal, create);
         if ('retry' in result) {
