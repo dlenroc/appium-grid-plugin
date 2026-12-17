@@ -88,6 +88,7 @@ export class Node {
   readonly #options: NodeOptions;
   readonly #status: NodeStatus;
   readonly #secretFrame: string;
+  readonly #secretDigest: Buffer;
   readonly #publisher: EventPublisher;
   /** By session id. */
   readonly #sessions = new Map<string, Tracked>();
@@ -111,6 +112,7 @@ export class Node {
   constructor(server: AppiumServer, options: NodeOptions) {
     this.#options = options;
     this.#secretFrame = JSON.stringify(options.registrationSecret);
+    this.#secretDigest = sha256(options.registrationSecret);
 
     const nodeId = crypto.randomUUID();
     this.#status = {
@@ -473,7 +475,8 @@ export class Node {
     });
 
     router.use(route(''), (req: Request, res: Response, next: () => void) => {
-      if ((req.get(SECRET_HEADER) ?? '') === this.#options.registrationSecret) {
+      // Digests have one length, so the comparison takes the same time for any header.
+      if (crypto.timingSafeEqual(sha256(req.get(SECRET_HEADER) ?? ''), this.#secretDigest)) {
         next();
         return;
       }
@@ -968,6 +971,10 @@ export class Node {
       ]);
     }
   }
+}
+
+function sha256(text: string): Buffer {
+  return crypto.createHash('sha256').update(text).digest();
 }
 
 function w3cError(res: Response, status: number, error: string, message: string): void {
