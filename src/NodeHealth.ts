@@ -378,8 +378,10 @@ export class NodeHealth {
     this.#checking = true;
     this.#host.update();
     try {
-      await Promise.all(this.#deleting);
-      await this.#limited('the check', undefined, (signal) => check(this.#context(signal)));
+      await this.#limited('the check', undefined, async (signal) => {
+        await Promise.all(this.#deleting);
+        await check(this.#context(signal));
+      });
       if (this.#failure !== undefined) {
         // At warn, like the failure, so the recovery shows at the same log level.
         this.#log.warn('Device check passed');
