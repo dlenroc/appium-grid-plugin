@@ -64,6 +64,10 @@ export class EventPublisher {
     socket.setKeepAlive(true, 10_000);
     socket.on('connect', () => socket.write(greeting()));
     socket.on('data', (chunk) => {
+      if (this.#closed) {
+        return;
+      }
+
       buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
 
       if (!greeted) {
@@ -165,6 +169,7 @@ export class EventPublisher {
   async close(): Promise<void> {
     this.#closed = true;
     clearTimeout(this.#retryTimer);
+    clearTimeout(this.#readyTimer);
 
     const socket = this.#socket;
     if (!socket || socket.destroyed) {
