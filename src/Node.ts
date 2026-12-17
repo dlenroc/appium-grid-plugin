@@ -917,7 +917,7 @@ function withSlotCapabilities(own: Capabilities, requested: Capabilities): Capab
       const options: Record<string, unknown> = { ...base, ...value };
       for (const list of ['args', 'extensions']) {
         if (Array.isArray(base[list]) && Array.isArray(value[list])) {
-          options[list] = [...new Set([...base[list], ...value[list]])];
+          options[list] = [...base[list], ...value[list]];
         }
       }
 
