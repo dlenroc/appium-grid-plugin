@@ -1,10 +1,6 @@
-# Appium Grid Plugin · [![NPM Version](https://img.shields.io/npm/v/@dlenroc/appium-grid-plugin?cacheSeconds=86400)](https://www.npmjs.com/package/@dlenroc/appium-grid-plugin) ![Node.js Version](https://img.shields.io/node/v/@dlenroc/appium-grid-plugin)
+# Appium Grid Plugin
 
-Registers Appium as a node in Selenium Grid 4.
-
-Requires Appium 4 and Selenium Grid 4.39 or later. Use 0.3.x with Appium 2 and 3.
-
-## Installation
+Registers Appium 4 as a Selenium Grid 4.39+ node. Use 0.3.x with Appium 2 and 3.
 
 ```shell
 appium plugin install --source npm @dlenroc/appium-grid-plugin
@@ -12,125 +8,77 @@ appium plugin install --source npm @dlenroc/appium-grid-plugin
 
 ## Parameters
 
-| Parameter                           | Default                 | Description                                                   |
-| ----------------------------------- | ----------------------- | ------------------------------------------------------------- |
-| `--plugin-grid-hub`                 | `127.0.0.1`             | Hub URL, or host for `http://<host>:4444`                     |
-| `--plugin-grid-stereotype`          |                         | Capabilities Selenium Grid matches requests against           |
-| `--plugin-grid-slots`               |                         | Instead of a stereotype: list of `{stereotype, capabilities}` |
-| `--plugin-grid-registration-secret` |                         | Hub registration secret                                       |
-| `--plugin-grid-external-url`        | Appium's address        | URL Selenium Grid uses to reach Appium                        |
-| `--plugin-grid-event-bus`           | `tcp://<hub host>:4443` | Hub's `--subscribe-events` address                            |
-| `--plugin-grid-url`                 | hub URL, if set         | Selenium Grid URL for BiDi `webSocketUrl`                     |
-| `--plugin-grid-session-timeout`     | `300`                   | Session timeout; also limits the health check and hooks (s)   |
-| `--plugin-grid-health`              |                         | Health module, see [Health](#health)                          |
-| `--plugin-grid-health-options`      |                         | Options for the health module, as JSON or a JSON file path    |
+| `--plugin-grid-…`     | Default                 | Description                                                 |
+| --------------------- | ----------------------- | ----------------------------------------------------------- |
+| `hub`                 | `127.0.0.1`             | Hub URL, or host for `http://<host>:4444`                   |
+| `stereotype`          |                         | Capabilities Selenium Grid matches requests against         |
+| `slots`               |                         | Instead of `stereotype`: `[{ stereotype, capabilities }]`   |
+| `registration-secret` |                         | Hub's `--registration-secret`                               |
+| `external-url`        | Appium host's IP        | URL Selenium Grid reaches Appium at                         |
+| `event-bus`           | `tcp://<hub host>:4443` | Hub's `--subscribe-events`                                  |
+| `url`                 | `hub`, if set           | Selenium Grid URL for BiDi `webSocketUrl`                   |
+| `session-timeout`     | `300`                   | Seconds Selenium Grid waits for the node; health time limit |
+| `health`              |                         | [Health](#health) module file                               |
+| `health-options`      |                         | Health module options                                       |
+
+On the command line, objects are JSON or a JSON file path, and `slots` is a file path.
 
 ## Usage
-
-Start the Selenium Grid hub
-
-```shell
-java -jar selenium-server-<version>.jar hub
-```
-
-Start one Appium server per device
 
 ```shell
 appium \
   --use-plugins grid \
-  --plugin-grid-hub 127.0.0.1 \
   --plugin-grid-stereotype '{ "platformName": "roku", "appium:automationName": "roku" }' \
-  --default-capabilities '{
-    "appium:automationName": "roku",
-    "appium:ip": "<device-ip>",
-    "appium:password": "<devmode-password>"
-  }'
+  --default-capabilities '{ "appium:automationName": "roku", "appium:ip": "<ip>", "appium:password": "<password>" }'
 ```
 
-The node must reach the hub on ports 4444 and 4443, and the hub must reach
-Appium. If the hub has not contacted Appium within 30 seconds, the plugin logs
-a warning.
+A session gets the request's capabilities, then the slot's `capabilities`, then the
+stereotype's `platformName`, then `--default-capabilities`. Object capabilities, such as
+`goog:chromeOptions`, merge with the slot's, and their `args` and `extensions` join.
 
-Appium ends a session after `appium:newCommandTimeout` seconds without a
-command (60 by default). With `0`, a session whose client disappears keeps the
-device until somebody deletes it.
+Selenium Grid matches an unknown `platformName`, such as `roku`, to any platform: add
+a capability such as `appium:automationName` to tell such devices apart. Selenium Grid
+doesn't look inside `appium:options`; a node that doesn't match lets it try another.
 
-Selenium Grid uses the stereotype only to pick a node. A session gets the
-requested capabilities, then the slot's `capabilities`, then
-`--default-capabilities`. If the request has no `platformName`, the
-stereotype's is used.
-
-Selenium Grid treats a platform name it doesn't know, such as `roku`, as any
-platform. To tell such devices apart, add a capability like
-`appium:automationName` to the stereotype and to the request.
-
-To request one device in several ways, use slots. They are tried in order,
-and a node runs one session at a time:
+Slots are tried in order; a node runs one session at a time. A slot without a
+capability, other than `browserName`, matches any value of it:
 
 ```yaml
 server:
   use-plugins: [grid]
   default-capabilities:
     appium:automationName: UiAutomator2
-    appium:udid: <device-udid>
+    appium:udid: <udid>
   plugin:
     grid:
-      hub: 127.0.0.1
       slots:
         - stereotype: { platformName: android }
         - stereotype: { platformName: android, browserName: chrome }
           capabilities:
-            appium:chromedriverExecutable: /path/to/chromedriver
             goog:chromeOptions: { args: [--disable-fre] }
 ```
 
-A slot that leaves out a capability, other than `browserName`, matches any
-value of it, so give every slot a value for the capability that tells them
-apart.
-
-Put browser options such as `goog:chromeOptions` in a slot's `capabilities`:
-they are merged with the request's, while `--default-capabilities` are
-replaced by them.
-
-On the command line, `--plugin-grid-slots` takes the path of a JSON file with
-that list.
+Appium, not `session-timeout`, ends idle sessions: after `appium:newCommandTimeout` (60 s).
 
 ## Health
 
-A health module keeps a broken device out of Selenium Grid. Load it with
-`--plugin-grid-health ./health.ts`:
+A health module keeps a broken device out of Selenium Grid:
 
 ```ts
-import type { Node } from '@dlenroc/appium-grid-plugin/health';
+import type { HealthSetup } from "@dlenroc/appium-grid-plugin/health";
 
-export default function (node: Node) {
+export default ((node) => {
   node.check(({ withSession }) => withSession({}, () => {}));
-}
+}) satisfies HealthSetup;
 ```
 
-The check throws when the device can't take a test. It runs before the node
-joins Selenium Grid, after a test fails to start, and every 30 s while it
-fails. When a test fails to start and the check passes, the client gets the
-error. When the check fails, the node goes DOWN and Selenium Grid sends the test
-to another node. So don't repair the device inside the check.
+| API                                | Use                                     |
+| ---------------------------------- | --------------------------------------- |
+| `node.check(fn, { every })`        | Device check; throws if broken          |
+| `node.fail(name, reason, repair?)` | Takes the node out                      |
+| `node.pass(name)`                  | Lets it back once the check passes      |
+| `node.beforeTest(hook)`            | Runs before each Selenium Grid test     |
+| `node.afterTest(hook)`             | Runs after it, with its `outcome`       |
+| `withSession(caps, fn)`            | Runs `fn` on a session Grid doesn't see |
 
-| API                         | Description                                                                 |
-| --------------------------- | --------------------------------------------------------------------------- |
-| `node.check(fn, { every })` | Sets the device check; `every` (ms) also runs it when free                  |
-| `node.fail(name, reason, repair?)` | Takes the node out; `repair` runs once no test runs              |
-| `node.pass(name)`           | Closes the problem; the node rejoins once the check passes                  |
-| `node.beforeTest(hook)`     | Runs before each test; a throw fails the start                              |
-| `node.afterTest(hook)`      | Runs after each test, with its `outcome`                                    |
-| `withSession(caps, fn)`     | Starts a session as a test with `caps` would, runs `fn`, then deletes it    |
-
-The function's second argument is `--plugin-grid-health-options`. The check
-and the hooks never run during a test and stop after
-`--plugin-grid-session-timeout`. Appium's `/status` shows the node's state
-under `health`.
-
-`afterTest` runs once for each test whose start began, also when the start
-failed (`outcome: 'not-created'`). No hook runs for a request that the node
-refuses before the start: the node is busy or out, no slot matches, or Appium
-refuses the capabilities. When Appium stops during a test, `afterTest` doesn't
-run and `node.signal` aborts. Sessions created on Appium directly run no hook
-and no check.
+Appium's `/status` shows the node's state under `health`.

@@ -75,7 +75,7 @@
         },
         "external-url": {
           "type": "string",
-          "description": "URL Selenium Grid uses to reach this Appium server. Default: Appium's own address"
+          "description": "URL Selenium Grid uses to reach this Appium server. Default: Appium's --address, or this host's IP when Appium listens on all addresses"
         },
         "session-timeout": {
           "type": "integer",
