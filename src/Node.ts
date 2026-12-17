@@ -114,7 +114,12 @@ export class Node {
       heartbeatPeriod: HEARTBEAT_PERIOD,
       sessionTimeout: options.sessionTimeout,
       version: 'Appium',
-      osInfo: { arch: os.arch(), name: os.type(), version: os.release() },
+      // Selenium Grid's UI picks its logo by name, and expects Java's os.name for macOS.
+      osInfo: {
+        arch: os.arch(),
+        name: process.platform === 'darwin' ? 'Mac OS X' : os.type(),
+        version: os.release(),
+      },
     };
 
     // Runs before Appium's own routes and its 404 handler.
