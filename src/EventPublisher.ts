@@ -49,20 +49,20 @@ export class EventPublisher {
   }
 
   connect(): void {
-    if (this.#closed) {
-      return;
-    }
-
-    const socket = net.connect({ host: this.#host, port: this.#port });
+    const socket = net.connect({
+      host: this.#host,
+      port: this.#port,
+      noDelay: true,
+      keepAlive: true,
+      keepAliveInitialDelay: 10_000,
+    });
     this.#socket = socket;
     this.#queue = { size: 0 };
 
     let buffer = Buffer.alloc(0);
     let greeted = false;
 
-    socket.setNoDelay(true);
-    socket.setKeepAlive(true, 10_000);
-    socket.on('connect', () => socket.write(greeting()));
+    socket.write(greeting());
     socket.on('data', (chunk) => {
       if (this.#closed) {
         return;
@@ -172,7 +172,7 @@ export class EventPublisher {
     clearTimeout(this.#readyTimer);
 
     const socket = this.#socket;
-    if (!socket || socket.destroyed) {
+    if (!socket) {
       return;
     }
 
