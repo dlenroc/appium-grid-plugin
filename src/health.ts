@@ -1,118 +1,164 @@
-/**
- * Types for a health module, loaded with `--plugin-grid-health <file>`.
- *
- * The module's default export runs once when Appium starts, with
- * `--plugin-grid-health-options` as `options`. It registers the device check and hooks on
- * the node it's given. When it throws, Appium doesn't start.
- *
- * The node is in Selenium Grid when no problem is open and the device check passed. It
- * rejoins only after the check passes: at startup, after a failed check, and when the
- * last problem closes.
- */
-
 export type Capabilities = Record<string, unknown>;
 
-/** The function a health module exports by default. */
+/**
+ * The default export of the module given to `--plugin-grid-health`. Runs once when Appium
+ * starts; a throw stops Appium.
+ *
+ * @param options `--plugin-grid-health-options`, or `{}`.
+ * @example
+ * ```ts
+ * import type { HealthSetup } from '@dlenroc/appium-grid-plugin/health';
+ *
+ * export default ((node) => {
+ *   node.check(({ withSession }) => withSession({}, () => {}));
+ * }) satisfies HealthSetup;
+ * ```
+ */
 export type HealthSetup = (node: Node, options: Record<string, unknown>) => void | Promise<void>;
 
+/**
+ * This Appium server as a Selenium Grid node. It takes tests while no problem is open and
+ * the last check passed.
+ */
 export interface Node {
-  /** Appium's --default-capabilities, e.g. appium:udid or appium:ip. */
+  /** Appium's `--default-capabilities`. */
   readonly capabilities: Readonly<Capabilities>;
-  /** Aborted when Appium stops. */
+  /** Aborts when Appium stops. */
   readonly signal: AbortSignal;
-  /** Writes to Appium's log under the "Health" prefix. */
   readonly log: Logger;
 
   /**
-   * Sets the device check: return when the device can take a test, throw when it can't.
-   * Don't repair the device here: a check that repairs it and passes hides the fault.
+   * Sets the device check: return if the device can take a test, throw if not.
    *
-   * It runs while no test does; a test sent meanwhile waits for it. The node is DOWN in
-   * Selenium Grid until a check passes after it starts, fails or has a problem; a node
-   * whose first check fails isn't added to Selenium Grid until one passes. The check runs:
+   * It never runs during a test; a test waits for it. It runs:
    * - before the node first joins Selenium Grid;
-   * - after a test fails to start: when it passes the client gets the error, when it
-   *   fails Selenium Grid tries another node;
-   * - after a test is lost (the driver or device ended it);
-   * - when the last open problem closes;
-   * - every 30 s while it fails and no problem is open;
-   * - every `every` ms while the node is in Selenium
-   *   Grid and free, if given.
+   * - when the last problem closes;
+   * - while no problem is open:
+   *   - after a test fails to start: if it passes, the client gets the error; if it
+   *     fails, Selenium Grid tries another node;
+   *   - after a test ends with `outcome: 'lost'`;
+   *   - 30 s after it fails;
+   *   - `every` ms after it passes, or once the test running then ends.
+   *
+   * @throws If `every` isn't a positive number.
+   * @example
+   * ```ts
+   * node.check(({ withSession }) => withSession({}, () => {}), { every: 3_600_000 });
+   * ```
    */
   check(fn: (context: Context) => void | Promise<void>, options?: { every?: number }): void;
 
   /**
-   * Opens a named problem; the node is out of Selenium Grid while any is open. A running
-   * test finishes first. The name "check" is taken by the device check. `repair` runs once
-   * no test or check runs, with a context whose signal aborts when the problem closes.
+   * Opens the named problem, or changes its reason. While a problem is open the node runs
+   * no check and takes no new test; a running test goes on.
+   *
+   * @param repair Runs once no test or check runs, unless the problem closes first or
+   * another repair of it waits or runs. It doesn't close the problem. A throw is logged.
+   * @throws If `name` is `"check"`.
+   * @example
+   * ```ts
+   * node.fail('battery', 'below 20%', async ({ signal }) => {
+   *   await charge(signal);
+   *   node.pass('battery');
+   * });
+   * ```
    */
   fail(name: string, reason: string, repair?: (context: Context) => void | Promise<void>): void;
-  /** Closes a named problem. When none is left, the check runs and the node rejoins if it passes. */
+
+  /**
+   * Closes the named problem, if open. When none is left, the check runs and the node
+   * takes tests again if it passes.
+   *
+   * @throws If `name` is `"check"`.
+   */
   pass(name: string): void;
 
   /**
-   * Runs before each test. The test's session is created once: when a hook calls
-   * `test.createSession()`, or after the last hook. When a hook throws or the session
-   * fails to start, the check decides who is at fault, as above.
+   * Adds a hook that runs before each test from Selenium Grid. The test's session starts
+   * when a hook calls `test.createSession()`, or after the last hook. A throw fails the
+   * start and deletes the session; the check then runs.
+   *
+   * @example
+   * ```ts
+   * node.beforeTest(async (test) => {
+   *   const session = await test.createSession();
+   *   await session.execute('getPageSource');
+   * });
+   * ```
    */
   beforeTest(hook: (test: TestStart) => void | Promise<void>): void;
 
   /**
-   * Runs once after each test whose start began, whatever the outcome; the node takes no
-   * test until it returns. A throw is logged and changes nothing; to keep the node out,
-   * call `fail()`.
-   *
-   * No hook runs for a request that the node refuses before the start: the node is busy
-   * or out, no slot matches, or Appium refuses the capabilities. When Appium stops during
-   * a test, afterTest doesn't run; `node.signal` aborts.
+   * Adds a hook that runs once after each test from Selenium Grid that began to start,
+   * also when the start failed, but not once Appium stops. The node takes no test until
+   * it returns. A throw is logged.
    */
   afterTest(hook: (test: TestEnd) => void | Promise<void>): void;
 }
 
 /**
- * What the check, the hooks and a repair get. The check and the hooks stop after
- * --plugin-grid-session-timeout: their signal aborts and counts as a throw.
+ * What the check, the hooks and a repair get. The check and each hook get
+ * `--plugin-grid-session-timeout` (300 s by default), all beforeTest hooks one together;
+ * then `signal` aborts and the node stops waiting, but code that ignores `signal` runs on.
  */
 export interface Context {
   /**
-   * Aborted when Appium stops; in the check and the hooks also past the time limit, in
-   * beforeTest when Selenium Grid stops waiting, and in a repair when its problem closes.
+   * Aborts when Appium stops, when the time is up, in beforeTest when Selenium Grid stops
+   * waiting, and in a repair when its problem closes. In the check and the hooks, an abort
+   * counts as a throw.
    */
   readonly signal: AbortSignal;
   /**
-   * Starts an Appium session that Selenium Grid never sees, the way a Selenium Grid test
-   * with these capabilities would start on this node, runs `fn` and deletes the session,
-   * at the latest when `signal` aborts. Throws when no slot of this node matches them.
+   * Starts a session that Selenium Grid never sees, as a test with `capabilities` would,
+   * runs `fn` with it, and deletes it when `fn` ends or `signal` aborts.
+   *
+   * @throws If `signal` aborted, no slot matches `capabilities`, the session fails to
+   * start, or `fn` throws.
    */
   withSession<T>(capabilities: Capabilities, fn: (session: Session) => T | Promise<T>): Promise<T>;
 }
 
 export interface TestStart extends Context {
-  /** What the test asked for, as Selenium Grid sent it, e.g. `appium:app`. */
+  /** The capabilities the test asked for. */
   readonly requested: Readonly<Capabilities>;
-  /** Creates the test's session now, so a hook can use it before the client gets it. */
+  /**
+   * Starts the test's session; later calls return the same one. The client gets it after
+   * the last hook.
+   */
   createSession(): Promise<Session>;
 }
 
 export interface TestEnd extends Context {
-  /** The session's id; null when it was never created. */
+  /** Null if the session never started. */
   readonly id: string | null;
-  /** What the test asked for, as Selenium Grid sent it, e.g. `appium:app`. */
+  /** The capabilities the test asked for. */
   readonly requested: Readonly<Capabilities>;
-  /** What the driver returned for the session, e.g. `app`; null when it was never created. */
+  /** What the driver returned; null if the session never started. */
   readonly capabilities: Readonly<Capabilities> | null;
   /**
-   * quit: the client quit; timeout: idle too long; not-created: the client never got the
-   * session; lost: the driver or device ended it.
+   * - `quit`: the session was deleted;
+   * - `timeout`: `appium:newCommandTimeout` ended it;
+   * - `lost`: it ended without a delete, e.g. the driver crashed;
+   * - `not-created`: the client never got it.
    */
-  readonly outcome: 'quit' | 'timeout' | 'not-created' | 'lost';
+  readonly outcome: 'quit' | 'timeout' | 'lost' | 'not-created';
+  /** Why it ended, if not by a delete. */
   readonly error?: Error;
 }
 
 export interface Session {
   readonly id: string;
+  /** What the driver returned. */
   readonly capabilities: Readonly<Capabilities>;
-  /** Runs a driver command by name, e.g. `execute('getPageSource')`. */
+  /**
+   * Runs a driver command by its method name, with its arguments but not the session id.
+   *
+   * @throws The driver's error.
+   * @example
+   * ```ts
+   * await session.execute('findElement', 'id', 'login');
+   * ```
+   */
   execute(command: string, ...args: unknown[]): Promise<unknown>;
 }
 
