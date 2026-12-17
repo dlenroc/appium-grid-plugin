@@ -441,11 +441,6 @@ export class Node {
       res.json({ value: { exception: { error, message } } });
     };
 
-    if (this.#status.availability !== 'UP' || !this.#appium) {
-      fail(RETRY_EXCEPTION, 'The node is not ready to accept new sessions.');
-      return;
-    }
-
     // Selenium Grid resends a retried request at once, to the same free slot, so wait
     // for a routine check rather than answer Retry.
     if (this.#health?.checking && !this.#health.down && !this.#busy()) {
@@ -455,6 +450,11 @@ export class Node {
       if (gone.signal.aborted) {
         return;
       }
+    }
+
+    if (this.#status.availability !== 'UP' || !this.#appium) {
+      fail(RETRY_EXCEPTION, 'The node is not ready to accept new sessions.');
+      return;
     }
 
     if (this.#health?.out) {
