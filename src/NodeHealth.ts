@@ -248,6 +248,10 @@ export class NodeHealth {
         this.#log.info(
           `Selenium Grid stopped waiting for this node before the test started: ${message}`
         );
+        // The client is gone, but the failed start may still mean a broken device.
+        if (this.#check && !this.#problems.size && !this.#host.stopping()) {
+          await this.#runCheck();
+        }
         return { notCreated: message };
       }
 
