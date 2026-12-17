@@ -80,7 +80,7 @@
         "session-timeout": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 3600,
+          "maximum": 2147483,
           "description": "Seconds Selenium Grid waits for this node to answer, and the time limit for the health module's check and hooks. Default: 300"
         },
         "event-bus": {
