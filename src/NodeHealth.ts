@@ -169,6 +169,7 @@ export class NodeHealth {
 
   stop(): void {
     this.#abort.abort();
+    this.#problems.forEach(({ open }) => open.abort(this.#abort.signal.reason));
     clearTimeout(this.#timer);
     this.#timer = undefined;
     this.notify();
@@ -307,11 +308,12 @@ export class NodeHealth {
     fn: (signal: AbortSignal) => T | Promise<T>
   ): Promise<T> {
     const limit = this.#host.sessionTimeout;
-    const deadline = new AbortController();
+    const stop = new AbortController();
+    const unfollow = follow(stop, [this.#abort.signal, signal]);
     const timer = setTimeout(() => {
-      deadline.abort(new Error(`${name} did not finish within ${limit / 1000} s`));
+      stop.abort(new Error(`${name} did not finish within ${limit / 1000} s`));
     }, limit).unref();
-    const all = AbortSignal.any([this.#abort.signal, deadline.signal, ...(signal ? [signal] : [])]);
+    const all = stop.signal;
     let onAbort = () => {};
     try {
       return await Promise.race([
@@ -323,6 +325,7 @@ export class NodeHealth {
       ]);
     } finally {
       clearTimeout(timer);
+      unfollow();
       all.removeEventListener('abort', onAbort);
     }
   }
@@ -516,6 +519,9 @@ export class NodeHealth {
         let problem = this.#problems.get(name);
         if (problem?.reason !== reason) {
           problem = { reason, open: problem?.open ?? new AbortController() };
+          if (this.#abort.signal.aborted) {
+            problem.open.abort(this.#abort.signal.reason);
+          }
           this.#problems.set(name, problem);
           this.#log.info(`Problem "${name}": ${reason}`);
           this.#schedule();
@@ -524,7 +530,7 @@ export class NodeHealth {
 
         const { signal } = problem.open;
         await this.#idle();
-        return this.#context(AbortSignal.any([signal, this.#abort.signal]));
+        return this.#context(signal);
       },
       pass: (name) => {
         problemName(name);
@@ -556,6 +562,31 @@ export class NodeHealth {
       },
     };
   }
+}
+
+/**
+ * Aborts `target` when one of `sources` aborts, until the returned function is called. Not
+ * AbortSignal.any(): Node.js keeps every signal made from a long-lived one, so the node's
+ * own signal would hold one per test.
+ */
+function follow(target: AbortController, sources: (AbortSignal | undefined)[]): () => void {
+  const removers: (() => void)[] = [];
+  for (const source of sources) {
+    if (!source) {
+      continue;
+    }
+
+    if (source.aborted) {
+      target.abort(source.reason);
+      break;
+    }
+
+    const onAbort = () => target.abort(source.reason);
+    source.addEventListener('abort', onAbort, { once: true });
+    removers.push(() => source.removeEventListener('abort', onAbort));
+  }
+
+  return () => removers.forEach((remove) => remove());
 }
 
 function messageOf(error: unknown): string {
