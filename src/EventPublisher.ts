@@ -72,7 +72,7 @@ export class EventPublisher {
         }
 
         if (buffer[0] !== 0xff || buffer[9] !== 0x7f || buffer[10]! < 3) {
-          this.log.warn(`${this.address} is not a ZMTP 3 endpoint`);
+          this.#warnOnce(`${this.address} is not a ZMTP 3 endpoint`);
           socket.destroy();
           return;
         }
@@ -106,9 +106,9 @@ export class EventPublisher {
       }
     });
     socket.on('error', (error) => {
-      if (!this.#failing) {
-        this.#failing = true;
-        this.log.warn(`Cannot reach the event bus at ${this.address}: ${error.message}. Retrying`);
+      // Once ready, 'close' reports the loss.
+      if (!this.#ready) {
+        this.#warnOnce(`Cannot reach the event bus at ${this.address}: ${error.message}. Retrying`);
       }
     });
     socket.on('close', () => {
@@ -185,6 +185,14 @@ export class EventPublisher {
     });
   }
 
+  /** Warns once until the next handshake, not on every retry. */
+  #warnOnce(message: string): void {
+    if (!this.#failing) {
+      this.#failing = true;
+      this.log.warn(message);
+    }
+  }
+
   #markReady(): void {
     clearTimeout(this.#readyTimer);
     if (!this.#ready) {
@@ -230,7 +238,7 @@ export class EventPublisher {
         break;
       }
       case 'ERROR':
-        this.log.warn(`Event bus rejected the connection: ${data.subarray(1).toString()}`);
+        this.#warnOnce(`Event bus rejected the connection: ${data.subarray(1).toString()}`);
         socket.destroy();
         break;
     }
