@@ -178,8 +178,9 @@ function hubUrl(hub: string): URL {
     return new URL(hub);
   }
 
-  const url = new URL(`http://${hub}`);
-  if (!/:\d+$/.test(hub)) {
+  const host = net.formatHostnameForUrl(hub);
+  const url = new URL(`http://${host}`);
+  if (!/:\d+$/.test(host)) {
     url.port = '4444';
   }
   return url;
