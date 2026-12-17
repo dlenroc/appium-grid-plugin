@@ -22,6 +22,8 @@ export interface HealthHost {
   /** The createSession request a Selenium Grid test with these capabilities would make. */
   requestFor(capabilities: Capabilities): { alwaysMatch: Capabilities; firstMatch: Capabilities[] };
   execute(command: string, ...args: unknown[]): Promise<unknown>;
+  /** Why a test's session ended before the test started, if it did. */
+  ended(sessionId: string): Error | undefined;
   /** Deletes a session that never reached the client, without afterTest hooks. */
   discard(sessionId: string): Promise<void>;
   /** A test is starting, running or ending on the node. */
@@ -220,6 +222,12 @@ export class NodeHealth {
       });
       createSignal = signal;
       const created = await createSession();
+      // The session may have ended while beforeTest ran.
+      const ended = this.#host.ended(created.id);
+      if (ended) {
+        throw ended;
+      }
+
       return { session: [created.id, { ...created.capabilities }] };
     } catch (error) {
       // A session still being created when a hook failed must not be left behind.

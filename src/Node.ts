@@ -66,12 +66,15 @@ type Tracked = {
    */
   hooks: boolean;
   /**
-   * `quitting` while a deleteSession runs (Appium drops the session from its list before the
-   * driver's teardown ends); `closing` while its afterTest hooks run (the slot stays busy).
+   * `starting` until Selenium Grid gets the session; `quitting` while a deleteSession runs
+   * (Appium drops the session from its list before the driver's teardown ends); `closing` while
+   * its afterTest hooks run (the slot stays busy).
    */
-  state: 'running' | 'quitting' | 'closing';
+  state: 'starting' | 'running' | 'quitting' | 'closing';
   /** The folder of its uploaded files. */
   uploads: string | undefined;
+  /** How a starting session ended; the request being served frees its slot. */
+  lost: { reason: SessionClosedReason; error: Error } | undefined;
 };
 
 /** The Selenium Grid request being served. */
@@ -206,10 +209,20 @@ export class Node {
   reconcile(): void {
     const appium = this.#appium;
     const stale = [...this.#sessions].filter(
-      ([id, it]) => it.slot && appium && it.state === 'running' && !appium.sessionExists(id)
+      ([id, it]) =>
+        it.slot &&
+        appium &&
+        (it.state === 'starting' || it.state === 'running') &&
+        !appium.sessionExists(id)
     );
     // Gone without a quit the plugin saw, e.g. after --session-override.
-    stale.forEach(([id]) => void this.#endTest(id, 'QUIT_COMMAND', 'lost'));
+    for (const [id, it] of stale) {
+      if (it.state === 'starting') {
+        this.#lose(id, it, 'QUIT_COMMAND');
+      } else {
+        void this.#endTest(id, 'QUIT_COMMAND', 'lost');
+      }
+    }
   }
 
   /** A session that Selenium Grid created and the node tracks. */
@@ -240,6 +253,7 @@ export class Node {
         hooks: false,
         state: 'running',
         uploads: undefined,
+        lost: undefined,
       };
       this.#sessions.set(sessionId, tracked);
     }
@@ -321,8 +335,9 @@ export class Node {
       slot,
       requested,
       hooks: !!fromGrid,
-      state: 'running',
+      state: fromGrid ? 'starting' : 'running',
       uploads: undefined,
+      lost: undefined,
     });
     slot.session = {
       capabilities,
@@ -367,7 +382,9 @@ export class Node {
     }
 
     this.#releaseUploads(tracked);
-    if (tracked.slot) {
+    if (tracked.state === 'starting' && tracked.hooks) {
+      this.#lose(sessionId, tracked, reason, error);
+    } else if (tracked.slot) {
       void this.#endTest(sessionId, reason, outcome, error);
     } else {
       this.#sessions.delete(sessionId);
@@ -573,15 +590,31 @@ export class Node {
         [sessionId, sessionCapabilities] = await create();
       }
 
-      if (gridGaveUp.signal.aborted) {
-        this.#log.warn(`Selenium Grid stopped waiting for session ${sessionId}, deleting it`);
+      const ended = this.#ended(sessionId);
+      if (gridGaveUp.signal.aborted || ended) {
+        if (ended) {
+          this.#log.warn(
+            `Session ${sessionId} ended before Selenium Grid got it: ${messageOf(ended)}`
+          );
+        } else {
+          this.#log.warn(`Selenium Grid stopped waiting for session ${sessionId}, deleting it`);
+        }
         await this.#notCreated(
           sessionId,
           capabilities,
           sessionCapabilities,
-          gridGaveUp.signal.reason
+          ended ?? gridGaveUp.signal.reason
         );
+        if (ended) {
+          fail(NOT_CREATED_EXCEPTION, messageOf(ended));
+        }
         return;
+      }
+
+      const tracked = this.#sessions.get(sessionId);
+      // None when Appium stopped meanwhile: shutdown closed it.
+      if (tracked) {
+        tracked.state = 'running';
       }
 
       const downstream = { value: { sessionId, capabilities: sessionCapabilities } };
@@ -601,6 +634,14 @@ export class Node {
       fail(NOT_CREATED_EXCEPTION, messageOf(error));
     } finally {
       this.#starting = undefined;
+      // Still starting: the session ended before Selenium Grid got it, and no deleteSession
+      // hook frees its slot.
+      const id = slot.session?.sessionId;
+      const tracked = id === undefined ? undefined : this.#sessions.get(id);
+      if (id !== undefined && tracked?.state === 'starting') {
+        this.#updateAvailability(true);
+        this.#close(id, tracked, tracked.lost?.reason ?? 'QUIT_COMMAND');
+      }
       this.#updateAvailability();
       if (this.#statusPending) {
         this.#publishStatus();
@@ -630,6 +671,22 @@ export class Node {
   ): Promise<void> {
     await this.#discard(sessionId);
     await this.#health?.notCreated({ id: sessionId, requested, capabilities, error });
+  }
+
+  /**
+   * A session that ended before Selenium Grid got it: its start fails as any failed start does.
+   */
+  #lose(id: string, tracked: Tracked, reason: SessionClosedReason, error?: Error): void {
+    tracked.lost ??= {
+      reason,
+      error: error ?? new Error(`Session ${id} ended before the test started`),
+    };
+  }
+
+  /** Why the Selenium Grid session being started ended, if it did. */
+  #ended(sessionId: string): Error | undefined {
+    const tracked = this.#sessions.get(sessionId);
+    return tracked?.state === 'starting' ? tracked.lost?.error : undefined;
   }
 
   /** Deletes a session that the client never got, without afterTest hooks or a check. */
@@ -751,6 +808,7 @@ export class Node {
         return this.#requestFor(slot, capabilities);
       },
       execute: (command, ...args) => this.#execute(command, ...args),
+      ended: (sessionId) => this.#ended(sessionId),
       discard: (sessionId) => this.#discard(sessionId),
       busy: () => this.#busy(),
       stopping: () => this.#stopping,
