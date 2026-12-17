@@ -56,7 +56,10 @@ type TestOutcome = Health.TestEnd['outcome'];
 
 /** A session the node knows of. */
 type Tracked = {
-  /** Its slot; none for a session the node only keeps uploads of. */
+  /**
+   * Its slot; none for a session created on Appium directly when no slot was free, which
+   * keeps the node busy all the same.
+   */
   readonly slot: Slot | undefined;
   /** What the test asked for: Selenium Grid's request, or the client's own. */
   readonly requested: Capabilities;
@@ -210,17 +213,16 @@ export class Node {
     const appium = this.#appium;
     const stale = [...this.#sessions].filter(
       ([id, it]) =>
-        it.slot &&
-        appium &&
-        (it.state === 'starting' || it.state === 'running') &&
-        !appium.sessionExists(id)
+        appium && (it.state === 'starting' || it.state === 'running') && !appium.sessionExists(id)
     );
     // Gone without a quit the plugin saw, e.g. after --session-override.
     for (const [id, it] of stale) {
       if (it.state === 'starting') {
         this.#lose(id, it, 'QUIT_COMMAND');
-      } else {
+      } else if (it.slot) {
         void this.#endTest(id, 'QUIT_COMMAND', 'lost');
+      } else {
+        this.onSessionClosed(id, 'QUIT_COMMAND', 'lost');
       }
     }
   }
@@ -319,8 +321,17 @@ export class Node {
 
       if (!slot) {
         this.#log.warn(
-          `Session ${sessionId} was created outside Selenium Grid and no slot is free to track it`
+          `Session ${sessionId} was created outside Selenium Grid and no slot is free to track it; ` +
+            `the node takes no test until it ends`
         );
+        this.#sessions.set(sessionId, {
+          slot: undefined,
+          requested,
+          hooks: false,
+          state: 'running',
+          uploads: undefined,
+          lost: undefined,
+        });
         return;
       }
 
@@ -388,6 +399,8 @@ export class Node {
       void this.#endTest(sessionId, reason, outcome, error);
     } else {
       this.#sessions.delete(sessionId);
+      this.#health?.notify();
+      this.#completeDrainIfIdle();
     }
   }
 
@@ -840,7 +853,7 @@ export class Node {
   #busy(): boolean {
     return (
       !!this.#starting ||
-      [...this.#sessions.values()].some((it) => it.state === 'closing') ||
+      [...this.#sessions.values()].some((it) => !it.slot || it.state === 'closing') ||
       this.#status.slots.some((it) => it.session)
     );
   }
