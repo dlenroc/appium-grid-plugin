@@ -157,7 +157,9 @@ export class Node {
       }
       void this.#waitForAppium()
         .then(() => health.start())
-        .catch((error: unknown) => this.#log.error(`The health module stopped: ${messageOf(error)}`));
+        .catch((error: unknown) =>
+          this.#log.error(`The health module stopped: ${messageOf(error)}`)
+        );
     }
   }
 
@@ -499,7 +501,12 @@ export class Node {
 
       if (gridGaveUp.signal.aborted) {
         this.#log.warn(`Selenium Grid stopped waiting for session ${sessionId}, deleting it`);
-        await this.#notCreated(sessionId, capabilities, sessionCapabilities, gridGaveUp.signal.reason);
+        await this.#notCreated(
+          sessionId,
+          capabilities,
+          sessionCapabilities,
+          gridGaveUp.signal.reason
+        );
         return;
       }
 
@@ -703,7 +710,9 @@ export class Node {
 
   /** A test is starting, running or ending on the node. */
   #busy(): boolean {
-    return !!this.#reserved || this.#closing.size > 0 || this.#status.slots.some((it) => it.session);
+    return (
+      !!this.#reserved || this.#closing.size > 0 || this.#status.slots.some((it) => it.session)
+    );
   }
 
   #findSlot(sessionId: string): Slot | undefined {

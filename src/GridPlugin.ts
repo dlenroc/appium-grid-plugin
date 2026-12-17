@@ -57,7 +57,8 @@ export class GridPlugin extends BasePlugin {
         args.port ?? 4723
       }${server.basePath}`;
     const externalUri = grid.externalUrl ?? appiumUrl(nodeHost(args.address, hub.hostname));
-    const localHost = args.address && !['0.0.0.0', '::'].includes(args.address) ? args.address : '127.0.0.1';
+    const localHost =
+      args.address && !['0.0.0.0', '::'].includes(args.address) ? args.address : '127.0.0.1';
     const health = grid.health
       ? { setup: await loadHealth(grid.health), options: grid.healthOptions ?? {} }
       : undefined;

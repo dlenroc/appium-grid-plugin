@@ -32,7 +32,8 @@ export type HealthStatus = {
 };
 
 /** What the node answers Selenium Grid for a new session. */
-export type StartResult = { session: [string, Capabilities] } | { retry: string } | { notCreated: string };
+export type StartResult =
+  { session: [string, Capabilities] } | { retry: string } | { notCreated: string };
 
 type TestEnd = Omit<Health.TestEnd, keyof Health.Context>;
 
@@ -85,7 +86,12 @@ export class NodeHealth {
    * sent meanwhile are retried, as on a busy node.
    */
   get down(): boolean {
-    return !this.#started || this.#failure !== undefined || this.#problems.size > 0 || this.#rejoining > 0;
+    return (
+      !this.#started ||
+      this.#failure !== undefined ||
+      this.#problems.size > 0 ||
+      this.#rejoining > 0
+    );
   }
 
   /** Why the node is out. */
@@ -222,7 +228,9 @@ export class NodeHealth {
 
       const message = messageOf(error);
       if (signal.aborted) {
-        this.#log.info(`Selenium Grid stopped waiting for this node before the test started: ${message}`);
+        this.#log.info(
+          `Selenium Grid stopped waiting for this node before the test started: ${message}`
+        );
         return { notCreated: message };
       }
 
@@ -276,10 +284,14 @@ export class NodeHealth {
   async #runAfterTest(end: TestEnd): Promise<void> {
     for (const hook of this.#afterTest) {
       try {
-        await this.#limited('afterTest', undefined, (signal) => hook({ ...end, ...this.#context(signal) }));
+        await this.#limited('afterTest', undefined, (signal) =>
+          hook({ ...end, ...this.#context(signal) })
+        );
       } catch (error) {
         const session = end.id ?? '(none)';
-        this.#log.warn(`afterTest failed for session ${session} (${end.outcome}): ${messageOf(error)}`);
+        this.#log.warn(
+          `afterTest failed for session ${session} (${end.outcome}): ${messageOf(error)}`
+        );
         this.#logStack(error);
       }
     }
@@ -411,7 +423,10 @@ export class NodeHealth {
   }
 
   #context(signal: AbortSignal): Health.Context {
-    return { signal, withSession: (capabilities, fn) => this.#withSession(signal, capabilities, fn) };
+    return {
+      signal,
+      withSession: (capabilities, fn) => this.#withSession(signal, capabilities, fn),
+    };
   }
 
   #session(id: string, capabilities: Capabilities): Health.Session {
@@ -445,7 +460,9 @@ export class NodeHealth {
         const done = this.#host.execute('deleteSession', id).then(
           () => {},
           (error: unknown) => {
-            this.#log.warn(`Could not delete the health module's session ${id}: ${messageOf(error)}`);
+            this.#log.warn(
+              `Could not delete the health module's session ${id}: ${messageOf(error)}`
+            );
           }
         );
         this.#deleting.add(done);
@@ -486,7 +503,9 @@ export class NodeHealth {
       check: (fn, options) => {
         const every = options?.every;
         if (every !== undefined && !(Number.isFinite(every) && every > 0)) {
-          throw new Error(`node.check: every must be a positive number of milliseconds, not ${every}`);
+          throw new Error(
+            `node.check: every must be a positive number of milliseconds, not ${every}`
+          );
         }
 
         this.#check = fn;
@@ -524,7 +543,7 @@ export class NodeHealth {
             this.#checkWhenIdle().finally(() => {
               this.#rejoining--;
               this.#host.update();
-            }),
+            })
           );
         }
         this.#host.update();
@@ -544,5 +563,7 @@ function messageOf(error: unknown): string {
     return error.message || error.name;
   }
 
-  return typeof error === 'string' && error ? error : `threw ${inspect(error, { breakLength: Infinity })}`;
+  return typeof error === 'string' && error
+    ? error
+    : `threw ${inspect(error, { breakLength: Infinity })}`;
 }
