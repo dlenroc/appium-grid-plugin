@@ -20,6 +20,8 @@ const SECRET_HEADER = 'x-registration-secret';
 const RETRY_EXCEPTION = 'org.openqa.selenium.RetrySessionRequestException';
 const NOT_CREATED_EXCEPTION = 'org.openqa.selenium.SessionNotCreatedException';
 const HEARTBEAT_PERIOD = 60_000;
+/** How long the node announces itself, as Selenium's --register-period; heartbeats register it later. */
+const REGISTER_PERIOD = 120_000;
 
 export type W3CCapabilities = {
   alwaysMatch?: Capabilities;
@@ -67,7 +69,10 @@ export class Node {
   #appium: AppiumDriver | undefined;
   /** The slot reserved for the Selenium Grid request being served. */
   #reserved: Slot | undefined;
+  /** Selenium Grid has read `/status` since the node last registered. */
   #contactedByGrid = false;
+  /** Selenium Grid has read `/status` since Appium started. */
+  #knownToGrid = false;
   #registration: NodeJS.Timeout | undefined;
   #heartbeat: NodeJS.Timeout;
   #stopping = false;
@@ -387,6 +392,7 @@ export class Node {
     router.get(`${basePath}/status`, (req: Request, _: Response, next: () => void) => {
       if (/^selenium\//i.test(req.get('user-agent') ?? '')) {
         this.#contactedByGrid = true;
+        this.#knownToGrid = true;
       }
       next();
     });
@@ -806,7 +812,10 @@ export class Node {
     void server.addWebSocketHandler(`${basePath}/session/:sessionId/se/bidi`, proxy as never);
   }
 
-  /** Selenium Grid reads `/status` once it accepts the node, so announce until then. */
+  /**
+   * Selenium Grid reads `/status` once it accepts the node, so announce until then, for at
+   * most REGISTER_PERIOD.
+   */
   #register(): void {
     this.#log.info(`Registering ${this.#options.externalUri} with ${this.#options.eventBus}`);
     this.#contactedByGrid = false;
@@ -815,13 +824,13 @@ export class Node {
     const startedAt = Date.now();
     let warned = false;
     const announce = () => {
-      if (this.#contactedByGrid || this.#stopping) {
+      if (this.#contactedByGrid || this.#stopping || Date.now() - startedAt >= REGISTER_PERIOD) {
         clearInterval(this.#registration);
         return;
       }
 
       this.#publishStatus();
-      if (!warned && Date.now() - startedAt >= 30_000) {
+      if (!warned && !this.#knownToGrid && Date.now() - startedAt >= 30_000) {
         warned = true;
         this.#log.warn(
           `Selenium Grid has not contacted ${this.#options.externalUri} yet. Check that the hub can ` +
