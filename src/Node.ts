@@ -78,6 +78,8 @@ export class Node {
   readonly #closing = new Set<string>();
   /** Sessions the node deletes because the client never got them; their afterTest runs elsewhere. */
   readonly #discarding = new Set<string>();
+  /** Sessions created on Appium directly: no health hooks and no check, as without the plugin. */
+  readonly #direct = new Set<string>();
   /** Sessions being deleted: Appium drops them from its list before the driver's teardown ends. */
   readonly #quitting = new Set<string>();
   #joined = false;
@@ -256,6 +258,9 @@ export class Node {
     const start = new Date().toISOString();
     slot.lastStarted = start;
     this.#requested.set(sessionId, requested);
+    if (!fromGrid) {
+      this.#direct.add(sessionId);
+    }
     slot.session = {
       capabilities,
       sessionId,
@@ -326,6 +331,7 @@ export class Node {
 
     slot.session = null;
     this.#requested.delete(session.sessionId);
+    this.#direct.delete(session.sessionId);
     this.#releaseUploads(session.sessionId);
 
     this.#log.info(`Session ${session.sessionId} closed (${reason}), slot ${slot.id.id} is free`);
@@ -588,7 +594,7 @@ export class Node {
     }
 
     const id = session.sessionId;
-    if (this.#health && !this.#discarding.has(id)) {
+    if (this.#health && !this.#discarding.has(id) && !this.#direct.has(id)) {
       this.#closing.add(id);
       try {
         await this.#health.endTest({
