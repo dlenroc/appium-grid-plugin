@@ -446,9 +446,16 @@ export class Node {
       return;
     }
 
-    // Selenium Grid has already matched the request against these slots.
     const capabilities: Capabilities = req.body?.desiredCapabilities ?? {};
-    const slot = pickSlot(this.#status.slots, capabilities)!;
+    const slot = findSlot(this.#status.slots, capabilities);
+    if (!slot) {
+      // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As in
+      // Selenium Grid's relay node, not Retry: Selenium Grid would resend it here at once.
+      const why = conflicts(this.#status.slots, capabilities);
+      fail(NOT_CREATED_EXCEPTION, `No slot of this node matches the request: ${why}`);
+      return;
+    }
+
     this.#reserved = slot;
 
     // Selenium Grid gives up after its session timeout and closes the connection.
@@ -653,7 +660,7 @@ export class Node {
       sessionTimeout: this.#options.sessionTimeout,
       defaultCapabilities: this.#options.defaultCapabilities,
       requestFor: (capabilities) => {
-        const slot = this.#status.slots.find((slot) => matches(slot.stereotype, capabilities));
+        const slot = findSlot(this.#status.slots, capabilities);
         if (!slot) {
           throw new Error('No slot of this node matches these capabilities');
         }
@@ -821,25 +828,62 @@ function messageOf(error: unknown): string {
 const APP_CAPABILITIES = ['appium:app', 'appium:appPackage', 'appium:bundleId'];
 
 /**
- * The first slot whose stereotype agrees with the request, else the first slot.
- * Selenium Grid has done the full matching; this only tells a node's slots apart.
+ * The first slot whose stereotype agrees with the request, with appium:options unpacked.
+ * Selenium Grid matches the same way, but doesn't look inside appium:options.
  */
-function pickSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
-  return slots.find((slot) => matches(slot.stereotype, requested)) ?? slots[0];
+function findSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
+  const request = unpacked(requested);
+  return slots.find((slot) => differences(slot.stereotype, request).length === 0);
 }
 
-function matches(stereotype: Capabilities, requested: Capabilities): boolean {
-  const browserName = requested['browserName'];
-  if (browserName && !hasApp(requested) && !same(stereotype['browserName'], browserName)) {
-    return false;
+/** For a session started outside Selenium Grid: the matching slot, else the first. */
+function pickSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
+  return findSlot(slots, requested) ?? slots[0];
+}
+
+/** Selenium Grid matches these with its own rules, such as platform families. */
+const GRID_MATCHED = ['browserName', 'browserVersion', 'platformName'];
+
+/** Stereotype capabilities that the request sets to another value. */
+function differences(stereotype: Capabilities, request: Capabilities): string[] {
+  const browserName = request['browserName'];
+  const names = Object.keys(stereotype).filter(
+    (name) =>
+      name in request &&
+      !GRID_MATCHED.includes(name) &&
+      !name.toLowerCase().includes('options') &&
+      !same(stereotype[name], request[name])
+  );
+
+  if (browserName && !hasApp(request) && !same(stereotype['browserName'], browserName)) {
+    names.unshift('browserName');
   }
 
-  return Object.keys(stereotype).every(
-    (name) =>
-      !(name in requested) ||
-      name.toLowerCase().includes('options') ||
-      same(stereotype[name], requested[name])
-  );
+  return names;
+}
+
+/** Why no slot matches, e.g. `appium:automationName is "UiAutomator2", not "Espresso"`. */
+function conflicts(slots: Slot[], requested: Capabilities): string {
+  const request = unpacked(requested);
+  return slots
+    .map(({ stereotype }) =>
+      differences(stereotype, request)
+        .map((name) => {
+          const offered = JSON.stringify(stereotype[name] ?? null);
+          return `${name} is ${offered}, not ${JSON.stringify(request[name])}`;
+        })
+        .join(', ')
+    )
+    .join('; ');
+}
+
+/** The request with appium:options unpacked as Appium does; as is when Appium would reject it. */
+function unpacked(requested: Capabilities): Capabilities {
+  try {
+    return promoteAppiumOptionsForObject({ ...requested });
+  } catch {
+    return requested;
+  }
 }
 
 function same(offered: unknown, requested: unknown): boolean {
