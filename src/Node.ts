@@ -766,7 +766,8 @@ export class Node {
     }
 
     this.#log.info('Drain complete, stopping Appium');
-    process.kill(process.pid, 'SIGTERM');
+    // Not process.kill: on Windows it ends the process without running the handlers.
+    setImmediate(() => process.emit('SIGTERM', 'SIGTERM'));
   }
 
   #rewriteWebSocketUrl(sessionId: string, capabilities: Capabilities): void {
