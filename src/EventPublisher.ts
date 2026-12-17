@@ -11,6 +11,8 @@ const FLAG_LONG = 0x02;
 const FLAG_COMMAND = 0x04;
 const GREETING_SIZE = 64;
 const RECONNECT_DELAY_MS = 1_000;
+/** Messages waiting to be sent before new ones are dropped: ZeroMQ's default ZMQ_SNDHWM. */
+const HIGH_WATER_MARK = 1_000;
 
 /** Minimal ZeroMQ PUB socket (ZMTP 3.1, NULL mechanism) for Selenium Grid's event bus. */
 export class EventPublisher {
@@ -21,6 +23,9 @@ export class EventPublisher {
   #closed = false;
   #failing = false;
   #subscribed = false;
+  /** Messages the current connection has not sent yet. */
+  #queue = { size: 0 };
+  #dropping = false;
   #readyTimer: NodeJS.Timeout | undefined;
   #retryTimer: NodeJS.Timeout | undefined;
 
@@ -49,6 +54,7 @@ export class EventPublisher {
 
     const socket = net.connect({ host: this.#host, port: this.#port });
     this.#socket = socket;
+    this.#queue = { size: 0 };
 
     let buffer = Buffer.alloc(0);
     let greeted = false;
@@ -127,10 +133,27 @@ export class EventPublisher {
       return false;
     }
 
+    // As a ZeroMQ PUB socket does when the subscriber doesn't read, e.g. a stopped hub.
+    const queue = this.#queue;
+    if (queue.size >= HIGH_WATER_MARK) {
+      if (!this.#dropping) {
+        this.#dropping = true;
+        this.log.warn(`${this.address} is not reading events, dropping them until it does`);
+      }
+      return false;
+    }
+
+    if (queue.size === 0) {
+      this.#dropping = false;
+    }
+
+    queue.size++;
     socket.cork();
     frames.forEach((frame, index) => {
+      const last = index === frames.length - 1;
       socket.write(
-        encodeFrame(Buffer.from(frame, 'utf8'), index < frames.length - 1 ? FLAG_MORE : 0)
+        encodeFrame(Buffer.from(frame, 'utf8'), last ? 0 : FLAG_MORE),
+        last ? () => queue.size-- : undefined
       );
     });
     socket.uncork();
