@@ -43,12 +43,10 @@ export interface Node {
 
   /**
    * Opens a named problem; the node is out of Selenium Grid while any is open. A running
-   * test finishes first. The name "check" is taken by the device check. Resolves when no
-   * test or check runs on the node, with a context for maintenance whose signal aborts
-   * when the problem closes. Don't await it in the check or a hook, which would wait for
-   * itself.
+   * test finishes first. The name "check" is taken by the device check. `repair` runs once
+   * no test or check runs, with a context whose signal aborts when the problem closes.
    */
-  fail(name: string, reason: string): Promise<Context>;
+  fail(name: string, reason: string, repair?: (context: Context) => void | Promise<void>): void;
   /** Closes a named problem. When none is left, the check runs and the node rejoins if it passes. */
   pass(name: string): void;
 
@@ -72,13 +70,13 @@ export interface Node {
 }
 
 /**
- * What the check, the hooks and `fail()` give. The check and the hooks stop after
+ * What the check, the hooks and a repair get. The check and the hooks stop after
  * --plugin-grid-session-timeout: their signal aborts and counts as a throw.
  */
 export interface Context {
   /**
    * Aborted when Appium stops; in the check and the hooks also past the time limit, in
-   * beforeTest when Selenium Grid stops waiting, and from `fail()` when the problem closes.
+   * beforeTest when Selenium Grid stops waiting, and in a repair when its problem closes.
    */
   readonly signal: AbortSignal;
   /**

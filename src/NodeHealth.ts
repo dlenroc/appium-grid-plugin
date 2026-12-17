@@ -57,8 +57,10 @@ export class NodeHealth {
   readonly #afterTest: ((test: Health.TestEnd) => void | Promise<void>)[] = [];
   /** Requests of the module's own sessions, which Selenium Grid never sees. */
   readonly #ownRequests = new WeakSet<object>();
-  /** Open problems: the reason, and what ends the context `fail()` gave for it. */
+  /** Open problems: the reason, and what aborts the signal of their repair. */
   readonly #problems = new Map<string, { reason: string; open: AbortController }>();
+  /** Problems whose repair waits or runs. */
+  readonly #repairing = new WeakSet<AbortController>();
   #check: ((context: Health.Context) => void | Promise<void>) | undefined;
   #every: number | undefined;
   #started = false;
@@ -510,6 +512,25 @@ export class NodeHealth {
     }
   }
 
+  /** Runs a problem's repair once no test or check runs, unless the problem closed meanwhile. */
+  async #repair(
+    name: string,
+    signal: AbortSignal,
+    repair: (context: Health.Context) => void | Promise<void>
+  ): Promise<void> {
+    await this.#idle();
+    if (signal.aborted) {
+      return;
+    }
+
+    try {
+      await repair(this.#context(signal));
+    } catch (error) {
+      this.#log.warn(`The repair of problem "${name}" failed: ${messageOf(error)}`);
+      this.#logStack(error);
+    }
+  }
+
   #logStack(error: unknown): void {
     if (error instanceof Error && error.stack) {
       this.#log.debug(error.stack);
@@ -540,7 +561,7 @@ export class NodeHealth {
         this.#check = fn;
         this.#every = every;
       },
-      fail: async (name, reason) => {
+      fail: (name, reason, repair) => {
         problemName(name);
         let problem = this.#problems.get(name);
         if (problem?.reason !== reason) {
@@ -554,9 +575,13 @@ export class NodeHealth {
           this.#host.update();
         }
 
-        const { signal } = problem.open;
-        await this.#idle();
-        return this.#context(signal);
+        const { open } = problem;
+        if (repair && !this.#repairing.has(open)) {
+          this.#repairing.add(open);
+          void this.#scope
+            .runInAsyncScope(() => this.#repair(name, open.signal, repair))
+            .finally(() => this.#repairing.delete(open));
+        }
       },
       pass: (name) => {
         problemName(name);
