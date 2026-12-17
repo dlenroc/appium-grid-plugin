@@ -93,7 +93,7 @@ export class NodeHealth {
    * Selenium Grid should see the node as DOWN: it has no passed check since it
    * started, since its last failed check or since its last problem closed, or a
    * problem is open. A check that runs while the node is in keeps it UP; tests
-   * sent meanwhile are retried, as on a busy node.
+   * sent meanwhile wait for it.
    */
   get down(): boolean {
     return (

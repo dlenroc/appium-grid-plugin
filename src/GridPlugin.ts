@@ -165,7 +165,6 @@ function gridArgs(raw: Record<string, unknown> = {}): GridArgs {
   return args as GridArgs;
 }
 
-/** Loads a health module from a file path. */
 async function loadHealth(file: string): Promise<HealthSetup> {
   let module: { default?: unknown };
   try {
