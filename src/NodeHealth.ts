@@ -8,6 +8,9 @@ import type { Capabilities } from './types.js';
 /** While the check fails, it runs again this often. */
 const RECHECK = 30_000;
 
+/** The longest delay a Node.js timer takes, about 24.8 days. */
+const MAX_TIMER = 2 ** 31 - 1;
+
 /** What the health module needs from the node that serves Selenium Grid. */
 export interface HealthHost {
   readonly log: AppiumLogger;
@@ -505,9 +508,10 @@ export class NodeHealth {
       log: logger.getLogger('Health'),
       check: (fn, options) => {
         const every = options?.every;
-        if (every !== undefined && !(Number.isFinite(every) && every > 0)) {
+        // Node.js runs a longer timer after 1 ms.
+        if (every !== undefined && !(Number.isFinite(every) && every > 0 && every <= MAX_TIMER)) {
           throw new Error(
-            `node.check: every must be a positive number of milliseconds, not ${every}`
+            `node.check: every must be a positive number of milliseconds up to ${MAX_TIMER}, not ${every}`
           );
         }
 
