@@ -54,21 +54,41 @@ type NodeOptions = {
 
 type TestOutcome = Health.TestEnd['outcome'];
 
+/** A session the node knows of. */
+type Tracked = {
+  /** Its slot; none for a session the node only keeps uploads of. */
+  readonly slot: Slot | undefined;
+  /** What the test asked for: Selenium Grid's request, or the client's own. */
+  readonly requested: Capabilities;
+  /**
+   * Its end runs afterTest hooks: not for sessions created on Appium directly, as without the
+   * plugin, nor for sessions the node deletes because the client never got them.
+   */
+  hooks: boolean;
+  /**
+   * `quitting` while a deleteSession runs (Appium drops the session from its list before the
+   * driver's teardown ends); `closing` while its afterTest hooks run (the slot stays busy).
+   */
+  state: 'running' | 'quitting' | 'closing';
+  /** The folder of its uploaded files. */
+  uploads: string | undefined;
+};
+
+/** The Selenium Grid request being served. */
+type Starting = { readonly slot: Slot; readonly requested: Capabilities; request?: object };
+
 export class Node {
   readonly #log = logger.getLogger('GridNode');
   readonly #options: NodeOptions;
   readonly #status: NodeStatus;
   readonly #secretFrame: string;
   readonly #publisher: EventPublisher;
-  /** Slots of Selenium Grid requests, by the capabilities object passed to createSession. */
-  readonly #gridRequests = new WeakMap<object, { slot: Slot; requested: Capabilities }>();
-  /** What each test asked for, by session id: Selenium Grid's request, or the client's own. */
-  readonly #requested = new Map<string, Capabilities>();
-  readonly #uploads = new Map<string, string>();
+  /** By session id. */
+  readonly #sessions = new Map<string, Tracked>();
   readonly #slotCapabilities = new Map<string, Capabilities>();
   #appium: AppiumDriver | undefined;
-  /** The slot reserved for the Selenium Grid request being served. */
-  #reserved: Slot | undefined;
+  /** One Selenium Grid request is served at a time; its slot is reserved meanwhile. */
+  #starting: Starting | undefined;
   /** Selenium Grid has read `/status` since the node last registered. */
   #contactedByGrid = false;
   /** Selenium Grid has read `/status` since Appium started. */
@@ -79,14 +99,6 @@ export class Node {
   #statusPending = false;
 
   readonly #health: NodeHealth | undefined;
-  /** Sessions whose afterTest hooks are running; their slot stays busy meanwhile. */
-  readonly #closing = new Set<string>();
-  /** Sessions the node deletes because the client never got them; their afterTest runs elsewhere. */
-  readonly #discarding = new Set<string>();
-  /** Sessions created on Appium directly: no health hooks and no check, as without the plugin. */
-  readonly #direct = new Set<string>();
-  /** Sessions being deleted: Appium drops them from its list before the driver's teardown ends. */
-  readonly #quitting = new Set<string>();
   #joined = false;
   #registrationDeferred = false;
 
@@ -193,21 +205,17 @@ export class Node {
 
   reconcile(): void {
     const appium = this.#appium;
-    const stale = this.#status.slots.filter(
-      (slot) =>
-        slot.session &&
-        appium &&
-        !this.#closing.has(slot.session.sessionId) &&
-        !this.#quitting.has(slot.session.sessionId) &&
-        !appium.sessionExists(slot.session.sessionId)
+    const stale = [...this.#sessions].filter(
+      ([id, it]) => it.slot && appium && it.state === 'running' && !appium.sessionExists(id)
     );
     // Gone without a quit the plugin saw, e.g. after --session-override.
-    stale.forEach((slot) => void this.#endTest(slot, 'QUIT_COMMAND', 'lost'));
+    stale.forEach(([id]) => void this.#endTest(id, 'QUIT_COMMAND', 'lost'));
   }
 
   /** A session that Selenium Grid created and the node tracks. */
   isGridSession(sessionId: string): boolean {
-    return !!this.#findSlot(sessionId) && !this.#direct.has(sessionId);
+    const tracked = this.#sessions.get(sessionId);
+    return !!tracked?.slot && tracked.hooks;
   }
 
   fireSessionEvent(sessionId: string, eventType: string, payload: unknown) {
@@ -224,13 +232,25 @@ export class Node {
   }
 
   async uploadFile(sessionId: string, base64Zip: string): Promise<string> {
-    let root = this.#uploads.get(sessionId);
+    let tracked = this.#sessions.get(sessionId);
+    if (!tracked) {
+      tracked = {
+        slot: undefined,
+        requested: {},
+        hooks: false,
+        state: 'running',
+        uploads: undefined,
+      };
+      this.#sessions.set(sessionId, tracked);
+    }
+
+    let root = tracked.uploads;
     if (!root) {
       const created = await tempDir.openDir();
       // Another upload of this session may have made its folder meanwhile.
-      root = this.#uploads.get(sessionId) ?? created;
+      root = tracked.uploads ?? created;
       if (root === created) {
-        this.#uploads.set(sessionId, root);
+        tracked.uploads = root;
       } else {
         await rm(created, { recursive: true, force: true });
       }
@@ -255,7 +275,10 @@ export class Node {
     } finally {
       // A quit during the upload found no folder to remove, or removed it too early.
       if (this.#appium && !this.#appium.sessionExists(sessionId)) {
-        this.#releaseUploads(sessionId);
+        this.#releaseUploads(tracked);
+        if (!tracked.slot && this.#sessions.get(sessionId) === tracked) {
+          this.#sessions.delete(sessionId);
+        }
         await rm(root, { recursive: true, force: true }).catch(() => {});
       }
     }
@@ -266,7 +289,8 @@ export class Node {
       return;
     }
 
-    const fromGrid = this.#gridRequests.get(request);
+    // Exact: Selenium Grid's createSession runs inside the request being served.
+    const fromGrid = this.#starting?.request === request ? this.#starting : undefined;
     if (fromGrid) {
       // Before Selenium Grid sees the capabilities: in the event, the slot and the response.
       this.#rewriteWebSocketUrl(sessionId, capabilities);
@@ -276,7 +300,7 @@ export class Node {
     const requested = fromGrid?.requested ?? { ...request.firstMatch?.[0], ...request.alwaysMatch };
 
     if (!slot) {
-      const free = this.#status.slots.filter((it) => !it.session && it !== this.#reserved);
+      const free = this.#status.slots.filter((it) => !it.session && it !== this.#starting?.slot);
       slot = pickSlot(free, requested);
 
       if (!slot) {
@@ -293,10 +317,13 @@ export class Node {
 
     const start = new Date().toISOString();
     slot.lastStarted = start;
-    this.#requested.set(sessionId, requested);
-    if (!fromGrid) {
-      this.#direct.add(sessionId);
-    }
+    this.#sessions.set(sessionId, {
+      slot,
+      requested,
+      hooks: !!fromGrid,
+      state: 'running',
+      uploads: undefined,
+    });
     slot.session = {
       capabilities,
       sessionId,
@@ -322,7 +349,10 @@ export class Node {
 
   /** A deleteSession for this session has started. */
   onSessionClosing(sessionId: string): void {
-    this.#quitting.add(sessionId);
+    const tracked = this.#sessions.get(sessionId);
+    if (tracked?.state === 'running') {
+      tracked.state = 'quitting';
+    }
   }
 
   onSessionClosed(
@@ -331,11 +361,16 @@ export class Node {
     outcome: TestOutcome,
     error?: Error
   ): void {
-    this.#quitting.delete(sessionId);
-    this.#releaseUploads(sessionId);
-    const slot = this.#findSlot(sessionId);
-    if (slot) {
-      void this.#endTest(slot, reason, outcome, error);
+    const tracked = this.#sessions.get(sessionId);
+    if (!tracked) {
+      return;
+    }
+
+    this.#releaseUploads(tracked);
+    if (tracked.slot) {
+      void this.#endTest(sessionId, reason, outcome, error);
+    } else {
+      this.#sessions.delete(sessionId);
     }
   }
 
@@ -351,24 +386,26 @@ export class Node {
     this.#drain();
 
     // Appium tears sessions down after the event bus is closed.
-    for (const slot of this.#status.slots) {
-      this.#close(slot, 'NODE_REMOVED');
+    for (const [id, tracked] of this.#sessions) {
+      if (tracked.slot) {
+        this.#close(id, tracked, 'NODE_REMOVED');
+      }
     }
 
     this.#publish('node-drain-complete', this.#status.nodeId);
     await this.#publisher.close();
   }
 
-  #close(slot: Slot, reason: SessionClosedReason): void {
-    const session = slot.session;
-    if (!session) {
+  #close(id: string, tracked: Tracked, reason: SessionClosedReason): void {
+    this.#sessions.delete(id);
+    this.#releaseUploads(tracked);
+    const slot = tracked.slot;
+    const session = slot?.session;
+    if (!slot || !session) {
       return;
     }
 
     slot.session = null;
-    this.#requested.delete(session.sessionId);
-    this.#direct.delete(session.sessionId);
-    this.#releaseUploads(session.sessionId);
 
     this.#log.info(`Session ${session.sessionId} closed (${reason}), slot ${slot.id.id} is free`);
     this.#publish('session-closed', {
@@ -382,10 +419,10 @@ export class Node {
     });
   }
 
-  #releaseUploads(sessionId: string): void {
-    const uploads = this.#uploads.get(sessionId);
+  #releaseUploads(tracked: Tracked): void {
+    const uploads = tracked.uploads;
     if (uploads) {
-      this.#uploads.delete(sessionId);
+      tracked.uploads = undefined;
       void rm(uploads, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -424,7 +461,7 @@ export class Node {
 
     router.get(route('/session/:sessionId'), (req: Request, res: Response) => {
       const id = String(req.params['sessionId']);
-      const session = this.#findSlot(id)?.session;
+      const session = this.#sessions.get(id)?.slot?.session;
       if (session) {
         res.json({ value: session });
       } else {
@@ -449,7 +486,7 @@ export class Node {
     });
 
     router.get(route('/owner/:sessionId'), (req: Request, res: Response) => {
-      res.json({ value: !!this.#findSlot(String(req.params['sessionId'])) });
+      res.json({ value: !!this.#sessions.get(String(req.params['sessionId']))?.slot });
     });
 
     router.post(route('/drain'), (_: Request, res: Response) => {
@@ -499,7 +536,8 @@ export class Node {
       return;
     }
 
-    this.#reserved = slot;
+    const starting: Starting = { slot, requested: capabilities };
+    this.#starting = starting;
 
     // Selenium Grid gives up after its session timeout and closes the connection.
     const gridGaveUp = new AbortController();
@@ -514,7 +552,7 @@ export class Node {
     try {
       // Throws for capabilities that Appium rejects, e.g. a standard one inside appium:options.
       const request = this.#requestFor(slot, capabilities);
-      this.#gridRequests.set(request, { slot, requested: capabilities });
+      starting.request = request;
       const create = async () =>
         (await this.#execute('createSession', request)) as [string, Capabilities];
 
@@ -562,7 +600,7 @@ export class Node {
       }
       fail(NOT_CREATED_EXCEPTION, messageOf(error));
     } finally {
-      this.#reserved = undefined;
+      this.#starting = undefined;
       this.#updateAvailability();
       if (this.#statusPending) {
         this.#publishStatus();
@@ -596,13 +634,14 @@ export class Node {
 
   /** Deletes a session that the client never got, without afterTest hooks or a check. */
   async #discard(sessionId: string): Promise<void> {
-    this.#discarding.add(sessionId);
+    const tracked = this.#sessions.get(sessionId);
+    if (tracked) {
+      tracked.hooks = false;
+    }
+
     try {
       await this.#execute('deleteSession', sessionId);
-    } catch {
-    } finally {
-      this.#discarding.delete(sessionId);
-    }
+    } catch {}
   }
 
   async #execute(command: string, ...args: unknown[]): Promise<unknown> {
@@ -625,40 +664,36 @@ export class Node {
 
   /** Runs afterTest hooks and, for a lost test, the check, before the slot is freed. */
   async #endTest(
-    slot: Slot,
+    id: string,
     reason: SessionClosedReason,
     outcome: TestOutcome,
     error?: Error
   ): Promise<void> {
-    const session = slot.session;
-    if (!session || this.#closing.has(session.sessionId)) {
+    const tracked = this.#sessions.get(id);
+    const session = tracked?.slot?.session;
+    if (!tracked || !session || tracked.state === 'closing') {
       return;
     }
 
-    const id = session.sessionId;
-    if (this.#health && !this.#discarding.has(id) && !this.#direct.has(id)) {
-      this.#closing.add(id);
-      try {
-        await this.#health.endTest({
-          id,
-          requested: this.#requested.get(id) ?? {},
-          capabilities: session.capabilities,
-          outcome,
-          ...(error ? { error } : {}),
-        });
-      } finally {
-        this.#closing.delete(id);
-      }
+    if (this.#health && tracked.hooks) {
+      tracked.state = 'closing';
+      await this.#health.endTest({
+        id,
+        requested: tracked.requested,
+        capabilities: session.capabilities,
+        outcome,
+        ...(error ? { error } : {}),
+      });
     }
 
-    if (slot.session?.sessionId !== id) {
+    if (this.#sessions.get(id) !== tracked) {
       this.#health?.notify();
       return;
     }
 
     // Out before Selenium Grid frees the slot, so it can't send the next test meanwhile.
     this.#updateAvailability(true);
-    this.#close(slot, reason);
+    this.#close(id, tracked, reason);
     this.#updateAvailability();
     this.#health?.notify();
     this.#completeDrainIfIdle();
@@ -670,7 +705,7 @@ export class Node {
    */
   #updateAvailability(ending = false): void {
     const current = this.#status.availability;
-    if (current === 'DRAINING' || this.#stopping || this.#reserved) {
+    if (current === 'DRAINING' || this.#stopping || this.#starting) {
       return;
     }
 
@@ -746,12 +781,10 @@ export class Node {
   /** A test is starting, running or ending on the node. */
   #busy(): boolean {
     return (
-      !!this.#reserved || this.#closing.size > 0 || this.#status.slots.some((it) => it.session)
+      !!this.#starting ||
+      [...this.#sessions.values()].some((it) => it.state === 'closing') ||
+      this.#status.slots.some((it) => it.session)
     );
-  }
-
-  #findSlot(sessionId: string): Slot | undefined {
-    return this.#status.slots.find((slot) => slot.session?.sessionId === sessionId);
   }
 
   #drain(): void {
@@ -802,7 +835,7 @@ export class Node {
         const pathname = new URL(req.url ?? '', 'http://localhost').pathname;
         const sessionId = /\/session\/([^/]+)\/se\/bidi$/.exec(pathname)?.[1];
 
-        if (!target || !sessionId || !this.#findSlot(sessionId)) {
+        if (!target || !sessionId || !this.#sessions.get(sessionId)?.slot) {
           socket.destroy();
           return;
         }
@@ -853,7 +886,7 @@ export class Node {
    * so hold it back while a Selenium Grid request is being served.
    */
   #publishStatus(): void {
-    this.#statusPending = !!this.#reserved;
+    this.#statusPending = !!this.#starting;
     if (!this.#statusPending) {
       this.#publish('node-status', this.#status);
     }
