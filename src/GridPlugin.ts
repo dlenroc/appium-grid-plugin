@@ -18,14 +18,15 @@ type GridArgs = {
   registrationSecret?: string;
   url?: string;
   stereotype?: Capabilities;
-  slots?: unknown[];
+  slots?: Capabilities[];
   sessionTimeout?: number;
   health?: string;
   healthOptions?: Record<string, unknown>;
 };
 
 export class GridPlugin extends BasePlugin {
-  static #node: Node | undefined;
+  /** Set by updateServer, which Appium runs before the server listens. */
+  static #node: Node;
 
   static override newMethodMap = {
     '/session/:sessionId/se/file': {
@@ -44,21 +45,19 @@ export class GridPlugin extends BasePlugin {
     },
   } as const;
 
-  static async updateServer(
-    _app: unknown,
-    server: AppiumServer,
-    args: Partial<ServerArgs>
-  ): Promise<void> {
+  static async updateServer(_app: unknown, server: AppiumServer, args: ServerArgs): Promise<void> {
     const grid = gridArgs((args as { plugin?: { grid?: Record<string, unknown> } }).plugin?.grid);
     const hub = hubUrl(grid.hub ?? '127.0.0.1');
     const slots = slotOptions(grid);
     const appiumUrl = (host: string) =>
-      `${server.isSecure() ? 'https' : 'http'}://${net.formatHostnameForUrl(host)}:${
-        args.port ?? 4723
-      }${server.basePath}`;
-    const externalUri = grid.externalUrl ?? appiumUrl(nodeHost(args.address, hub.hostname));
-    const localHost =
-      args.address && !['0.0.0.0', '::'].includes(args.address) ? args.address : '127.0.0.1';
+      `${server.isSecure() ? 'https' : 'http'}://${net.formatHostnameForUrl(host)}:${args.port}${
+        server.basePath
+      }`;
+    // Appium listens on every address with 0.0.0.0 or ::.
+    const anyAddress = ['0.0.0.0', '::'].includes(args.address);
+    const externalUri =
+      grid.externalUrl ?? appiumUrl(anyAddress ? nodeHost(hub.hostname) : args.address);
+    const localHost = anyAddress ? '127.0.0.1' : args.address;
     const health = grid.health
       ? { setup: await loadHealth(grid.health), options: grid.healthOptions ?? {} }
       : undefined;
@@ -80,10 +79,10 @@ export class GridPlugin extends BasePlugin {
 
   async getStatus(next: () => Promise<AppiumStatus>, driver: AppiumDriver) {
     const status = await next();
-    GridPlugin.#node?.attach(driver, status.build?.version);
-    GridPlugin.#node?.reconcile();
-    const health = GridPlugin.#node?.getHealth();
-    return { ...status, node: GridPlugin.#node?.getStatus(), ...(health ? { health } : {}) };
+    GridPlugin.#node.attach(driver, status.build?.version);
+    GridPlugin.#node.reconcile();
+    const health = GridPlugin.#node.getHealth();
+    return { ...status, node: GridPlugin.#node.getStatus(), ...(health ? { health } : {}) };
   }
 
   async createSession(
@@ -91,15 +90,15 @@ export class GridPlugin extends BasePlugin {
     driver: AppiumDriver,
     capabilities: W3CCapabilities
   ) {
-    GridPlugin.#node?.attach(driver);
+    GridPlugin.#node.attach(driver);
     const result = await next();
 
     // `--session-override` deletes older sessions without calling plugins.
-    GridPlugin.#node?.reconcile();
+    GridPlugin.#node.reconcile();
 
     const value = isProtocolResponseEnvelope(result) ? result.value : result;
     if (Array.isArray(value) && typeof value[0] === 'string') {
-      GridPlugin.#node?.onSessionCreated(value[0], capabilities, value[1] ?? {});
+      GridPlugin.#node.onSessionCreated(value[0], capabilities, value[1] ?? {});
     }
 
     return result;
@@ -111,7 +110,7 @@ export class GridPlugin extends BasePlugin {
     file: string,
     sessionId: string
   ) {
-    return GridPlugin.#node?.uploadFile(sessionId, file);
+    return GridPlugin.#node.uploadFile(sessionId, file);
   }
 
   async fireSessionEvent(
@@ -121,22 +120,22 @@ export class GridPlugin extends BasePlugin {
     payload: unknown,
     sessionId: string
   ) {
-    return GridPlugin.#node?.fireSessionEvent(sessionId, eventType, payload);
+    return GridPlugin.#node.fireSessionEvent(sessionId, eventType, payload);
   }
 
   async deleteSession(next: () => Promise<unknown>, _driver: unknown, sessionId: string) {
-    GridPlugin.#node?.onSessionClosing(sessionId);
+    GridPlugin.#node.onSessionClosing(sessionId);
     try {
       return await next();
     } finally {
-      GridPlugin.#node?.onSessionClosed(sessionId, 'QUIT_COMMAND', 'quit');
+      GridPlugin.#node.onSessionClosed(sessionId, 'QUIT_COMMAND', 'quit');
     }
   }
 
   async onUnexpectedShutdown(driver: { sessionId?: string | null }, cause?: Error) {
     if (driver.sessionId) {
       const timeout = /new command timeout/i.test(cause?.message ?? '');
-      GridPlugin.#node?.onSessionClosed(
+      GridPlugin.#node.onSessionClosed(
         driver.sessionId,
         timeout ? 'TIMEOUT' : 'QUIT_COMMAND',
         timeout ? 'timeout' : 'lost',
@@ -199,12 +198,11 @@ function slotOptions(grid: GridArgs): SlotOptions[] {
   const slots = grid.slots ?? [{ stereotype: grid.stereotype }];
   return slots.map((slot, index) => {
     const where = grid.slots ? `slot ${index + 1}` : 'stereotype';
-    const { stereotype, capabilities = {}, ...rest } = util.isPlainObject(slot) ? slot : {};
-    const unknown = Object.keys(rest);
-    if (!util.isPlainObject(slot) || unknown.length) {
+    const { stereotype, capabilities = {}, ...rest } = slot;
+    const unknown = Object.keys(rest).map((it) => `"${it}"`);
+    if (unknown.length) {
       throw new Error(
-        `The grid plugin's ${where} takes only "stereotype" and "capabilities"` +
-          (unknown.length ? `, not ${unknown.map((it) => `"${it}"`).join(', ')}` : '')
+        `The grid plugin's ${where} takes only "stereotype" and "capabilities", not ${unknown.join(', ')}`
       );
     }
 
@@ -212,20 +210,13 @@ function slotOptions(grid: GridArgs): SlotOptions[] {
       throw new Error(`The grid plugin's ${where} needs a stereotype with capabilities`);
     }
 
-    if (!util.isPlainObject(capabilities)) {
-      throw new Error(`The grid plugin's ${where} has capabilities that are not an object`);
-    }
-
-    return { stereotype, capabilities };
+    return { stereotype, capabilities: capabilities as Capabilities };
   });
 }
 
-function nodeHost(address: string | undefined, hubHost: string): string {
-  if (address && address !== '0.0.0.0' && address !== '::') {
-    return address;
-  }
-
-  const localHub = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hubHost);
+/** The address Selenium Grid reaches Appium at when Appium listens on every address. */
+function nodeHost(hubHost: string): string {
+  const localHub = ['localhost', '127.0.0.1', '[::1]'].includes(hubHost);
   const external = Object.values(os.networkInterfaces())
     .flat()
     .find((it) => it?.family === 'IPv4' && !it.internal)?.address;
