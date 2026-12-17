@@ -473,21 +473,24 @@ export class NodeHealth {
     signal.throwIfAborted();
     const request = this.#host.requestFor(capabilities);
     this.#ownRequests.add(request);
-    const [id, sessionCapabilities] = (await this.#host.execute('createSession', request)) as [
-      string,
-      Capabilities,
-    ];
+    const created = this.#host.execute('createSession', request) as Promise<[string, Capabilities]>;
 
     let deleting: Promise<void> | undefined;
+    // Also when `signal` aborts before the session exists: it is deleted once created, and
+    // the next check waits for that instead of creating another session on a hung device.
     const remove = () => {
       if (!deleting) {
-        const done = this.#host.execute('deleteSession', id).then(
-          () => {},
-          (error: unknown) => {
-            this.#log.warn(
-              `Could not delete the health module's session ${id}: ${messageOf(error)}`
-            );
-          }
+        const done = created.then(
+          ([id]) =>
+            this.#host.execute('deleteSession', id).then(
+              () => {},
+              (error: unknown) => {
+                this.#log.warn(
+                  `Could not delete the health module's session ${id}: ${messageOf(error)}`
+                );
+              }
+            ),
+          () => {}
         );
         this.#deleting.add(done);
         deleting = done.finally(() => this.#deleting.delete(done));
@@ -498,6 +501,7 @@ export class NodeHealth {
     const onAbort = () => void remove();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
+      const [id, sessionCapabilities] = await created;
       signal.throwIfAborted();
       return await fn(this.#session(id, sessionCapabilities));
     } finally {
