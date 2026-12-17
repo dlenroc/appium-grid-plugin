@@ -51,6 +51,10 @@ The node must reach the hub on ports 4444 and 4443, and the hub must reach
 Appium. If the hub has not contacted Appium within 30 seconds, the plugin logs
 a warning.
 
+Appium ends a session after `appium:newCommandTimeout` seconds without a
+command (60 by default). With `0`, a session whose client disappears keeps the
+device until somebody deletes it.
+
 Selenium Grid uses the stereotype only to pick a node. A session gets the
 requested capabilities, then the slot's `capabilities`, then
 `--default-capabilities`. If the request has no `platformName`, the
@@ -112,7 +116,7 @@ to another node. So don't repair the device inside the check.
 
 | API                         | Description                                                                 |
 | --------------------------- | --------------------------------------------------------------------------- |
-| `node.check(fn, { every })` | Sets the device check; `every` (ms) also runs it while the node is free     |
+| `node.check(fn, { every })` | Sets the device check; `every` (ms, max 24.8 days) also runs it when free   |
 | `node.fail(name, reason)`   | Takes the node out; resolves once no test runs, with `withSession`          |
 | `node.pass(name)`           | Closes the problem; the node rejoins once the check passes                  |
 | `node.beforeTest(hook)`     | Runs before each test; a throw fails the start                              |
@@ -123,3 +127,10 @@ The function's second argument is `--plugin-grid-health-options`. The check
 and the hooks never run during a test and stop after
 `--plugin-grid-session-timeout`. Appium's `/status` shows the node's state
 under `health`.
+
+`afterTest` runs once for each test whose start began, also when the start
+failed (`outcome: 'not-created'`). No hook runs for a request that the node
+refuses before the start: the node is busy or out, no slot matches, or Appium
+refuses the capabilities. When Appium stops during a test, `afterTest` doesn't
+run and `node.signal` aborts. Sessions created on Appium directly run no hook
+and no check.

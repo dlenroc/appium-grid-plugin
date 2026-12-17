@@ -60,8 +60,13 @@ export interface Node {
   beforeTest(hook: (test: TestStart) => void | Promise<void>): void;
 
   /**
-   * Runs after each test, whatever the outcome; the node takes no test until it returns.
-   * A throw is logged and changes nothing; to keep the node out, call `fail()`.
+   * Runs once after each test whose start began, whatever the outcome; the node takes no
+   * test until it returns. A throw is logged and changes nothing; to keep the node out,
+   * call `fail()`.
+   *
+   * No hook runs for a request that the node refuses before the start: the node is busy
+   * or out, no slot matches, or Appium refuses the capabilities. When Appium stops during
+   * a test, afterTest doesn't run; `node.signal` aborts.
    */
   afterTest(hook: (test: TestEnd) => void | Promise<void>): void;
 }
