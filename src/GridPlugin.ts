@@ -180,7 +180,8 @@ function hubUrl(hub: string): URL {
 
   const host = net.formatHostnameForUrl(hub);
   const url = new URL(`http://${host}`);
-  if (!/:\d+$/.test(host)) {
+  // `new URL` drops a scheme's default port, e.g. grid.local:80, so look at the text.
+  if (!/^[^/]*:\d+(\/|$)/.test(host)) {
     url.port = '4444';
   }
   return url;
