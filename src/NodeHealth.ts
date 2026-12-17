@@ -146,7 +146,7 @@ export class NodeHealth {
         ? 'checking'
         : this.#host.busy()
           ? 'test'
-          : this.out
+          : this.down
             ? 'out'
             : 'free';
     const problems: Record<string, string> = {};
@@ -422,7 +422,7 @@ export class NodeHealth {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     const delay = this.#failure !== undefined ? RECHECK : this.#every;
-    if (!this.#check || delay === undefined || this.#problems.size || this.#host.stopping()) {
+    if (delay === undefined || this.#problems.size || this.#host.stopping()) {
       return;
     }
 
