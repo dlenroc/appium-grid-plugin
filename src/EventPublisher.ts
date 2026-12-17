@@ -28,6 +28,7 @@ export class EventPublisher {
   #dropping = false;
   #readyTimer: NodeJS.Timeout | undefined;
   #retryTimer: NodeJS.Timeout | undefined;
+  #silenceTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly address: string,
@@ -112,6 +113,7 @@ export class EventPublisher {
     });
     socket.on('close', () => {
       clearTimeout(this.#readyTimer);
+      clearTimeout(this.#silenceTimer);
       this.#subscribed = false;
       const wasReady = this.#ready;
       this.#ready = false;
@@ -218,10 +220,15 @@ export class EventPublisher {
       case 'SUBSCRIBE':
         this.#onSubscribed();
         break;
-      case 'PING':
-        // 2-byte TTL, then a context that PONG echoes back.
+      case 'PING': {
+        // TTL in tenths of a second, then a context that PONG echoes back. As ZeroMQ does,
+        // drop a hub that stays silent past the TTL, e.g. behind a network split.
+        const ttl = data.readUInt16BE(0) * 100;
+        clearTimeout(this.#silenceTimer);
+        this.#silenceTimer = ttl ? setTimeout(() => socket.destroy(), ttl) : undefined;
         socket.write(command('PONG', data.subarray(2)));
         break;
+      }
       case 'ERROR':
         this.log.warn(`Event bus rejected the connection: ${data.subarray(1).toString()}`);
         socket.destroy();
