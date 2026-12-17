@@ -606,7 +606,8 @@ export class NodeHealth {
         problem.open.abort(new Error(`Problem "${name}" was cleared`));
 
         this.#log.info(`Problem "${name}" cleared`);
-        if (this.#problems.size === 0 && this.#started && this.#check) {
+        // Before start, only the first check runs, and it may have overlapped the problem.
+        if (this.#problems.size === 0 && (this.#started || this.#checking) && this.#check) {
           this.#rejoining++;
           void this.#scope.runInAsyncScope(() =>
             this.#checkWhenIdle().finally(() => {
