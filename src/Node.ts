@@ -174,18 +174,20 @@ export class Node {
   /** Runs the health module, then its first check once Appium is ready. */
   async startHealth(): Promise<void> {
     const health = this.#health;
-    if (health && this.#options.health) {
-      try {
-        await health.setup(this.#options.health.setup, this.#options.health.options);
-      } catch (error) {
-        throw new Error(`The grid plugin's health module threw: ${messageOf(error)}`);
-      }
-      void this.#waitForAppium()
-        .then(() => health.start())
-        .catch((error: unknown) =>
-          this.#log.error(`The health module stopped: ${messageOf(error)}`)
-        );
+    if (!health) {
+      return;
     }
+
+    // Set together with #health.
+    const { setup, options } = this.#options.health!;
+    try {
+      await health.setup(setup, options);
+    } catch (error) {
+      throw new Error(`The grid plugin's health module threw: ${messageOf(error)}`);
+    }
+    void this.#waitForAppium()
+      .then(() => health.start())
+      .catch((error: unknown) => this.#log.error(`The health module stopped: ${messageOf(error)}`));
   }
 
   /** What `/status` shows about the node's health. */
@@ -208,9 +210,12 @@ export class Node {
 
   reconcile(): void {
     const appium = this.#appium;
+    if (!appium) {
+      return;
+    }
+
     const stale = [...this.#sessions].filter(
-      ([id, it]) =>
-        appium && (it.state === 'starting' || it.state === 'running') && !appium.sessionExists(id)
+      ([id, it]) => (it.state === 'starting' || it.state === 'running') && !appium.sessionExists(id)
     );
     // Gone without a quit the plugin saw, e.g. after --session-override.
     for (const [id, it] of stale) {
@@ -244,19 +249,8 @@ export class Node {
   }
 
   async uploadFile(sessionId: string, base64Zip: string): Promise<string> {
-    let tracked = this.#sessions.get(sessionId);
-    if (!tracked) {
-      tracked = {
-        slot: undefined,
-        requested: {},
-        hooks: false,
-        state: 'running',
-        uploads: undefined,
-        lost: undefined,
-      };
-      this.#sessions.set(sessionId, tracked);
-    }
-
+    // Set: GridPlugin passes only Selenium Grid sessions.
+    const tracked = this.#sessions.get(sessionId)!;
     let root = tracked.uploads;
     if (!root) {
       const created = await tempDir.openDir();
@@ -287,11 +281,9 @@ export class Node {
       return path.join(target, files[0]!);
     } finally {
       // A quit during the upload found no folder to remove, or removed it too early.
-      if (this.#appium && !this.#appium.sessionExists(sessionId)) {
+      // Set: Selenium Grid sessions are created through the plugin.
+      if (!this.#appium!.sessionExists(sessionId)) {
         this.#releaseUploads(tracked);
-        if (!tracked.slot && this.#sessions.get(sessionId) === tracked) {
-          this.#sessions.delete(sessionId);
-        }
         await rm(root, { recursive: true, force: true }).catch(() => {});
       }
     }
@@ -555,7 +547,7 @@ export class Node {
       return;
     }
 
-    const capabilities: Capabilities = req.body?.desiredCapabilities ?? {};
+    const capabilities: Capabilities = req.body.desiredCapabilities;
     const slot = matchingSlot(this.#status.slots, capabilities);
     if (!slot) {
       // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As
@@ -668,7 +660,7 @@ export class Node {
     capabilities: Capabilities
   ): { alwaysMatch: Capabilities; firstMatch: Capabilities[] } {
     return {
-      alwaysMatch: withSlotCapabilities(this.#slotCapabilities.get(slot.id.id) ?? {}, capabilities),
+      alwaysMatch: withSlotCapabilities(this.#slotCapabilities.get(slot.id.id)!, capabilities),
       firstMatch: [{}],
     };
   }
@@ -851,7 +843,7 @@ export class Node {
   #busy(): boolean {
     return (
       !!this.#starting ||
-      [...this.#sessions.values()].some((it) => !it.slot || it.state === 'closing') ||
+      [...this.#sessions.values()].some((it) => !it.slot) ||
       this.#status.slots.some((it) => it.session)
     );
   }
@@ -900,11 +892,12 @@ export class Node {
     const basePath = this.#options.basePath;
     const proxy = {
       handleUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        const target = server.webSocketsMapping[`${basePath}/bidi/:sessionId`];
+        // Appium registers its BiDi handler before it takes connections.
+        const target = server.webSocketsMapping[`${basePath}/bidi/:sessionId`]!;
         const pathname = new URL(req.url ?? '', 'http://localhost').pathname;
         const sessionId = /\/session\/([^/]+)\/se\/bidi$/.exec(pathname)?.[1];
 
-        if (!target || !sessionId || !this.#sessions.get(sessionId)?.slot) {
+        if (!sessionId || !this.#sessions.get(sessionId)?.slot) {
           socket.destroy();
           return;
         }
@@ -962,14 +955,7 @@ export class Node {
   }
 
   #publish(event: string, data: unknown): void {
-    if (this.#publisher.ready) {
-      this.#publisher.publish([
-        event,
-        this.#secretFrame,
-        crypto.randomUUID(),
-        JSON.stringify(data),
-      ]);
-    }
+    this.#publisher.publish([event, this.#secretFrame, crypto.randomUUID(), JSON.stringify(data)]);
   }
 }
 
