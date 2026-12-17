@@ -295,6 +295,11 @@ export class NodeHealth {
           hook({ ...end, ...this.#context(signal) })
         );
       } catch (error) {
+        // Appium is stopping: afterTest doesn't run.
+        if (this.#abort.signal.aborted) {
+          return;
+        }
+
         const session = end.id ?? '(none)';
         this.#log.warn(
           `afterTest failed for session ${session} (${end.outcome}): ${messageOf(error)}`
@@ -322,6 +327,7 @@ export class NodeHealth {
     const all = stop.signal;
     let onAbort = () => {};
     try {
+      all.throwIfAborted();
       return await Promise.race([
         Promise.resolve().then(() => fn(all)),
         new Promise<never>((_, reject) => {
