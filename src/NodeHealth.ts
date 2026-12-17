@@ -405,7 +405,8 @@ export class NodeHealth {
 
   /**
    * Sets the next check: 30 s after a failure, `every` ms after a pass, none while a
-   * problem is open, since closing the last one runs the check.
+   * problem is open, since closing the last one runs the check. A check that comes due
+   * during a test runs once the node is idle.
    */
   #schedule(): void {
     clearTimeout(this.#timer);
@@ -431,11 +432,6 @@ export class NodeHealth {
           }
 
           this.#timer = undefined;
-          if (this.#host.busy() || this.#checking) {
-            this.#schedule();
-            return;
-          }
-
           void this.#checkWhenIdle();
         }),
       step
