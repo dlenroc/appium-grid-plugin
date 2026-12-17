@@ -1,6 +1,6 @@
 import type { AppiumServer } from '@appium/types';
-import { isProtocolResponseEnvelope, promoteAppiumOptionsForObject } from '@appium/base-driver';
-import { logger, tempDir, util, zip } from '@appium/support';
+import { isProtocolResponseEnvelope } from '@appium/base-driver';
+import { logger, tempDir, zip } from '@appium/support';
 import type { IRouter, Request, Response } from 'express';
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
@@ -10,10 +10,10 @@ import https from 'node:https';
 import path from 'node:path';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
-import { isDeepStrictEqual } from 'node:util';
 import { EventPublisher } from './EventPublisher.js';
 import type * as Health from './health.js';
 import { NodeHealth, type HealthStatus } from './NodeHealth.js';
+import { matchingSlot, slotCapabilities, withSlotCapabilities } from './slots.js';
 import type { Capabilities, NodeStatus, SessionClosedReason, Slot } from './types.js';
 
 const SECRET_HEADER = 'x-registration-secret';
@@ -119,12 +119,7 @@ export class Node {
       maxSessions: 1,
       slots: options.slots.map(({ stereotype, capabilities }) => {
         const id = crypto.randomUUID();
-        // Appium needs platformName, and Selenium Grid lets a request leave it out.
-        const { platformName } = stereotype;
-        this.#slotCapabilities.set(
-          id,
-          platformName == null ? capabilities : { platformName, ...capabilities }
-        );
+        this.#slotCapabilities.set(id, slotCapabilities(stereotype, capabilities));
         return {
           id: { hostId: nodeId, id },
           lastStarted: new Date(0).toISOString(),
@@ -317,7 +312,7 @@ export class Node {
 
     if (!slot) {
       const free = this.#status.slots.filter((it) => !it.session && it !== this.#starting?.slot);
-      slot = pickSlot(free, requested);
+      slot = matchingSlot(free, requested) ?? free[0];
 
       if (!slot) {
         this.#log.warn(
@@ -558,7 +553,7 @@ export class Node {
     }
 
     const capabilities: Capabilities = req.body?.desiredCapabilities ?? {};
-    const slot = findSlot(this.#status.slots, capabilities);
+    const slot = matchingSlot(this.#status.slots, capabilities);
     if (!slot) {
       // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As
       // Selenium Grid's LocalNode does: Retry, so Selenium Grid tries another node.
@@ -813,7 +808,7 @@ export class Node {
       sessionTimeout: this.#options.sessionTimeout,
       defaultCapabilities: this.#options.defaultCapabilities,
       requestFor: (capabilities) => {
-        const slot = findSlot(this.#status.slots, capabilities);
+        const slot = matchingSlot(this.#status.slots, capabilities);
         if (!slot) {
           throw new Error('No slot of this node matches these capabilities');
         }
@@ -981,84 +976,6 @@ function w3cError(res: Response, status: number, error: string, message: string)
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const APP_CAPABILITIES = ['appium:app', 'appium:appPackage', 'appium:bundleId'];
-
-/**
- * The first slot whose stereotype agrees with the request, with appium:options unpacked.
- * Selenium Grid matches the same way, but doesn't look inside appium:options.
- */
-function findSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
-  const request = unpacked(requested);
-  return slots.find((slot) => differences(slot.stereotype, request).length === 0);
-}
-
-/** For a session started outside Selenium Grid: the matching slot, else the first. */
-function pickSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
-  return findSlot(slots, requested) ?? slots[0];
-}
-
-/** Selenium Grid matches these with its own rules, such as platform families. */
-const GRID_MATCHED = ['browserName', 'browserVersion', 'platformName'];
-
-/** Stereotype capabilities that the request sets to another value. */
-function differences(stereotype: Capabilities, request: Capabilities): string[] {
-  const browserName = request['browserName'];
-  const names = Object.keys(stereotype).filter(
-    (name) =>
-      name in request &&
-      !GRID_MATCHED.includes(name) &&
-      !name.toLowerCase().includes('options') &&
-      !same(stereotype[name], request[name])
-  );
-
-  if (browserName && !hasApp(request) && !same(stereotype['browserName'], browserName)) {
-    names.unshift('browserName');
-  }
-
-  return names;
-}
-
-/** The request with appium:options unpacked as Appium does; as is when Appium would reject it. */
-function unpacked(requested: Capabilities): Capabilities {
-  try {
-    return promoteAppiumOptionsForObject({ ...requested });
-  } catch {
-    return requested;
-  }
-}
-
-function same(offered: unknown, requested: unknown): boolean {
-  return typeof offered === 'string' && typeof requested === 'string'
-    ? offered.toLowerCase() === requested.toLowerCase()
-    : isDeepStrictEqual(offered, requested);
-}
-
-/** The request wins; options objects merge one level deep, joining `args` and `extensions`. */
-function withSlotCapabilities(own: Capabilities, requested: Capabilities): Capabilities {
-  const slot: Capabilities = promoteAppiumOptionsForObject(own);
-  const request: Capabilities = promoteAppiumOptionsForObject(requested);
-  const merged: Capabilities = { ...slot, ...request };
-  for (const [name, value] of Object.entries(request)) {
-    const base = slot[name];
-    if (util.isPlainObject(base) && util.isPlainObject(value)) {
-      const options: Record<string, unknown> = { ...base, ...value };
-      for (const list of ['args', 'extensions']) {
-        if (Array.isArray(base[list]) && Array.isArray(value[list])) {
-          options[list] = [...base[list], ...value[list]];
-        }
-      }
-
-      merged[name] = options;
-    }
-  }
-
-  return merged;
-}
-
-function hasApp(capabilities: Capabilities): boolean {
-  return APP_CAPABILITIES.some((name) => capabilities[name] != null && capabilities[name] !== '');
 }
 
 /**
