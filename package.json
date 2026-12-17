@@ -67,7 +67,7 @@
             "type": "object"
           },
           "appiumCliTransformer": "json",
-          "description": "Ways to request this device, instead of a stereotype: a list of {\"stereotype\": {...}, \"capabilities\": {...}}, or a JSON file path with it"
+          "description": "Ways to request this device, instead of a stereotype: a list of {\"stereotype\": {...}, \"capabilities\": {...}}; on the command line, the path of a JSON file with it"
         },
         "registration-secret": {
           "type": "string",
