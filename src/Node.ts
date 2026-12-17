@@ -471,10 +471,9 @@ export class Node {
     const capabilities: Capabilities = req.body?.desiredCapabilities ?? {};
     const slot = findSlot(this.#status.slots, capabilities);
     if (!slot) {
-      // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As in
-      // Selenium Grid's relay node, not Retry: Selenium Grid would resend it here at once.
-      const why = conflicts(this.#status.slots, capabilities);
-      fail(NOT_CREATED_EXCEPTION, `No slot of this node matches the request: ${why}`);
+      // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As
+      // Selenium Grid's LocalNode does: Retry, so Selenium Grid tries another node.
+      fail(RETRY_EXCEPTION, 'No slot matched the requested capabilities.');
       return;
     }
 
@@ -890,21 +889,6 @@ function differences(stereotype: Capabilities, request: Capabilities): string[] 
   }
 
   return names;
-}
-
-/** Why no slot matches, e.g. `appium:automationName is "UiAutomator2", not "Espresso"`. */
-function conflicts(slots: Slot[], requested: Capabilities): string {
-  const request = unpacked(requested);
-  return slots
-    .map(({ stereotype }) =>
-      differences(stereotype, request)
-        .map((name) => {
-          const offered = JSON.stringify(stereotype[name] ?? null);
-          return `${name} is ${offered}, not ${JSON.stringify(request[name])}`;
-        })
-        .join(', ')
-    )
-    .join('; ');
 }
 
 /** The request with appium:options unpacked as Appium does; as is when Appium would reject it. */
