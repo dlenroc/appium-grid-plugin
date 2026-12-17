@@ -116,7 +116,7 @@ to another node. So don't repair the device inside the check.
 
 | API                         | Description                                                                 |
 | --------------------------- | --------------------------------------------------------------------------- |
-| `node.check(fn, { every })` | Sets the device check; `every` (ms, max 24.8 days) also runs it when free   |
+| `node.check(fn, { every })` | Sets the device check; `every` (ms) also runs it when free                  |
 | `node.fail(name, reason)`   | Takes the node out; resolves once no test runs, with `withSession`          |
 | `node.pass(name)`           | Closes the problem; the node rejoins once the check passes                  |
 | `node.beforeTest(hook)`     | Runs before each test; a throw fails the start                              |

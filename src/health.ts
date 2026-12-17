@@ -36,7 +36,7 @@ export interface Node {
    * - after a test is lost (the driver or device ended it);
    * - when the last open problem closes;
    * - every 30 s while it fails and no problem is open;
-   * - every `every` ms (at most 2147483647, about 24.8 days) while the node is in Selenium
+   * - every `every` ms while the node is in Selenium
    *   Grid and free, if given.
    */
   check(fn: (context: Context) => void | Promise<void>, options?: { every?: number }): void;

@@ -8,8 +8,11 @@ import type { Capabilities } from './types.js';
 /** While the check fails, it runs again this often. */
 const RECHECK = 30_000;
 
-/** The longest delay a Node.js timer takes, about 24.8 days. */
+/** The longest delay a Node.js timer takes, about 24.8 days; it runs a longer one after 1 ms. */
 const MAX_TIMER = 2 ** 31 - 1;
+
+/** The latest time a Date holds. */
+const MAX_DATE = 8.64e15;
 
 /** What the health module needs from the node that serves Selenium Grid. */
 export interface HealthHost {
@@ -413,9 +416,20 @@ export class NodeHealth {
     }
 
     this.#nextCheckAt = Date.now() + delay;
+    this.#wait(delay);
+  }
+
+  /** Runs the check after `left` ms, in steps no timer exceeds. */
+  #wait(left: number): void {
+    const step = Math.min(left, MAX_TIMER);
     this.#timer = setTimeout(
       () =>
         this.#scope.runInAsyncScope(() => {
+          if (left > step) {
+            this.#wait(left - step);
+            return;
+          }
+
           this.#timer = undefined;
           if (this.#host.busy() || this.#checking) {
             this.#schedule();
@@ -424,7 +438,7 @@ export class NodeHealth {
 
           void this.#checkWhenIdle();
         }),
-      delay
+      step
     ).unref();
   }
 
@@ -508,15 +522,15 @@ export class NodeHealth {
       log: logger.getLogger('Health'),
       check: (fn, options) => {
         const every = options?.every;
-        // Node.js runs a longer timer after 1 ms.
-        if (every !== undefined && !(Number.isFinite(every) && every > 0 && every <= MAX_TIMER)) {
+        // Also keeps the time of the next check a valid Date for /status.
+        if (every !== undefined && !(every > 0 && Date.now() + every <= MAX_DATE)) {
           throw new Error(
-            `node.check: every must be a positive number of milliseconds up to ${MAX_TIMER}, not ${every}`
+            `node.check: every must be a positive number of milliseconds, not ${every}`
           );
         }
 
         this.#check = fn;
-        this.#every = options?.every;
+        this.#every = every;
       },
       fail: async (name, reason) => {
         problemName(name);
