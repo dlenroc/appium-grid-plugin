@@ -21,7 +21,9 @@ appium plugin install --source npm @dlenroc/appium-grid-plugin
 | `--plugin-grid-external-url`        | Appium's address        | URL Selenium Grid uses to reach Appium                        |
 | `--plugin-grid-event-bus`           | `tcp://<hub host>:4443` | Hub's `--subscribe-events` address                            |
 | `--plugin-grid-url`                 | hub URL, if set         | Selenium Grid URL for BiDi `webSocketUrl`                     |
-| `--plugin-grid-session-timeout`     | `300`                   | Session timeout (seconds)                                     |
+| `--plugin-grid-session-timeout`     | `300`                   | Session timeout; also limits the health check and hooks (s)   |
+| `--plugin-grid-health`              |                         | Health module, see [Health](#health)                          |
+| `--plugin-grid-health-options`      |                         | Options for the health module, as JSON or a JSON file path    |
 
 ## Usage
 
@@ -88,3 +90,36 @@ replaced by them.
 
 On the command line, `--plugin-grid-slots` takes the path of a JSON file with
 that list.
+
+## Health
+
+A health module keeps a broken device out of Selenium Grid. Load it with
+`--plugin-grid-health ./health.ts`:
+
+```ts
+import type { Node } from '@dlenroc/appium-grid-plugin/health';
+
+export default function (node: Node) {
+  node.check(({ withSession }) => withSession({}, () => {}));
+}
+```
+
+The check throws when the device can't take a test. It runs before the node
+joins Selenium Grid, after a test fails to start, and every 30 s while it
+fails. When a test fails to start and the check passes, the client gets the
+error. When the check fails, the node goes DOWN and Selenium Grid sends the test
+to another node. So don't repair the device inside the check.
+
+| API                         | Description                                                                 |
+| --------------------------- | --------------------------------------------------------------------------- |
+| `node.check(fn, { every })` | Sets the device check; `every` (ms) also runs it while the node is free     |
+| `node.fail(name, reason)`   | Takes the node out; resolves once no test runs, with `withSession`          |
+| `node.pass(name)`           | Closes the problem; the node rejoins once the check passes                  |
+| `node.beforeTest(hook)`     | Runs before each test; a throw fails the start                              |
+| `node.afterTest(hook)`      | Runs after each test, with its `outcome`                                    |
+| `withSession(caps, fn)`     | Starts a session as a test with `caps` would, runs `fn`, then deletes it    |
+
+The function's second argument is `--plugin-grid-health-options`. The check
+and the hooks never run during a test and stop after
+`--plugin-grid-session-timeout`. Appium's `/status` shows the node's state
+under `health`.

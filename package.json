@@ -12,6 +12,14 @@
   "author": "Corneliu Duplachi",
   "type": "module",
   "main": "./dist/GridPlugin.js",
+  "exports": {
+    ".": "./dist/GridPlugin.js",
+    "./health": {
+      "types": "./dist/health.d.ts",
+      "default": "./dist/health.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],
@@ -73,7 +81,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 3600,
-          "description": "Seconds Selenium Grid waits for this node to answer. Default: 300"
+          "description": "Seconds Selenium Grid waits for this node to answer, and the time limit for the health module's check and hooks. Default: 300"
         },
         "event-bus": {
           "type": "string",
@@ -82,6 +90,14 @@
         "url": {
           "type": "string",
           "description": "Selenium Grid URL that clients use, for BiDi webSocketUrl. Default: the hub URL when --plugin-grid-hub is set"
+        },
+        "health": {
+          "type": "string",
+          "description": "Health module: a file that exports a function by default, e.g. ./health.mjs. Default: none; the node joins Selenium Grid at once"
+        },
+        "health-options": {
+          "type": "object",
+          "description": "Options for the health module, as JSON or a JSON file path"
         }
       }
     }

@@ -3,6 +3,9 @@ import { isProtocolResponseEnvelope } from '@appium/base-driver';
 import { BasePlugin } from '@appium/base-plugin';
 import { net, util } from '@appium/support';
 import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { HealthSetup } from './health.js';
 import { Node, type AppiumDriver, type SlotOptions, type W3CCapabilities } from './Node.js';
 import type { Capabilities } from './types.js';
 
@@ -17,6 +20,8 @@ type GridArgs = {
   stereotype?: Capabilities;
   slots?: unknown[];
   sessionTimeout?: number;
+  health?: string;
+  healthOptions?: Record<string, unknown>;
 };
 
 export class GridPlugin extends BasePlugin {
@@ -47,29 +52,37 @@ export class GridPlugin extends BasePlugin {
     const grid = gridArgs((args as { plugin?: { grid?: Record<string, unknown> } }).plugin?.grid);
     const hub = hubUrl(grid.hub ?? '127.0.0.1');
     const slots = slotOptions(grid);
-    const host = nodeHost(args.address, hub.hostname);
-    const externalUri =
-      grid.externalUrl ??
+    const appiumUrl = (host: string) =>
       `${server.isSecure() ? 'https' : 'http'}://${net.formatHostnameForUrl(host)}:${
         args.port ?? 4723
       }${server.basePath}`;
+    const externalUri = grid.externalUrl ?? appiumUrl(nodeHost(args.address, hub.hostname));
+    const localHost = args.address && !['0.0.0.0', '::'].includes(args.address) ? args.address : '127.0.0.1';
+    const health = grid.health
+      ? { setup: await loadHealth(grid.health), options: grid.healthOptions ?? {} }
+      : undefined;
 
     GridPlugin.#node = new Node(server, {
       basePath: server.basePath,
       externalUri,
+      localUri: appiumUrl(localHost),
       eventBus: grid.eventBus ?? `tcp://${hub.hostname}:4443`,
       registrationSecret: grid.registrationSecret ?? '',
       gridUrl: grid.url ?? (grid.hub && hub.href),
       slots,
       sessionTimeout: (grid.sessionTimeout ?? 300) * 1000,
+      defaultCapabilities: (args.defaultCapabilities as Capabilities | undefined) ?? {},
+      health,
     });
+    await GridPlugin.#node.startHealth();
   }
 
   async getStatus(next: () => Promise<AppiumStatus>, driver: AppiumDriver) {
     const status = await next();
     GridPlugin.#node?.attach(driver, status.build?.version);
     GridPlugin.#node?.reconcile();
-    return { ...status, node: GridPlugin.#node?.getStatus() };
+    const health = GridPlugin.#node?.getHealth();
+    return { ...status, node: GridPlugin.#node?.getStatus(), ...(health ? { health } : {}) };
   }
 
   async createSession(
@@ -111,18 +124,22 @@ export class GridPlugin extends BasePlugin {
   }
 
   async deleteSession(next: () => Promise<unknown>, _driver: unknown, sessionId: string) {
+    GridPlugin.#node?.onSessionClosing(sessionId);
     try {
       return await next();
     } finally {
-      GridPlugin.#node?.onSessionClosed(sessionId, 'QUIT_COMMAND');
+      GridPlugin.#node?.onSessionClosed(sessionId, 'QUIT_COMMAND', 'quit');
     }
   }
 
   async onUnexpectedShutdown(driver: { sessionId?: string | null }, cause?: Error) {
     if (driver.sessionId) {
+      const timeout = /new command timeout/i.test(cause?.message ?? '');
       GridPlugin.#node?.onSessionClosed(
         driver.sessionId,
-        /new command timeout/i.test(cause?.message ?? '') ? 'TIMEOUT' : 'QUIT_COMMAND'
+        timeout ? 'TIMEOUT' : 'QUIT_COMMAND',
+        timeout ? 'timeout' : 'lost',
+        cause
       );
     }
   }
@@ -136,6 +153,23 @@ function gridArgs(raw: Record<string, unknown> = {}): GridArgs {
   }
 
   return args as GridArgs;
+}
+
+/** Loads a health module from a file path. */
+async function loadHealth(file: string): Promise<HealthSetup> {
+  let module: { default?: unknown };
+  try {
+    module = (await import(pathToFileURL(path.resolve(file)).href)) as typeof module;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`The grid plugin could not load the health module ${file}: ${message}`);
+  }
+
+  if (typeof module.default !== 'function') {
+    throw new Error(`The grid plugin's health module ${file} must export a function by default`);
+  }
+
+  return module.default as HealthSetup;
 }
 
 function hubUrl(hub: string): URL {

@@ -5,12 +5,15 @@ import type { IRouter, Request, Response } from 'express';
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import type { IncomingMessage } from 'node:http';
+import http, { type IncomingMessage } from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import { EventPublisher } from './EventPublisher.js';
+import type * as Health from './health.js';
+import { NodeHealth, type HealthStatus } from './NodeHealth.js';
 import type { Capabilities, NodeStatus, SessionClosedReason, Slot } from './types.js';
 
 const SECRET_HEADER = 'x-registration-secret';
@@ -36,12 +39,18 @@ export type SlotOptions = {
 type NodeOptions = {
   basePath: string;
   externalUri: string;
+  /** Where the node itself reaches Appium, to wait for it at startup. */
+  localUri: string;
   eventBus: string;
   registrationSecret: string;
   gridUrl: string | undefined;
   slots: SlotOptions[];
   sessionTimeout: number;
+  defaultCapabilities: Capabilities;
+  health: { setup: Health.HealthSetup; options: Record<string, unknown> } | undefined;
 };
+
+type TestOutcome = Health.TestEnd['outcome'];
 
 export class Node {
   readonly #log = logger.getLogger('GridNode');
@@ -50,7 +59,9 @@ export class Node {
   readonly #secretFrame: string;
   readonly #publisher: EventPublisher;
   /** Slots of Selenium Grid requests, by the capabilities object passed to createSession. */
-  readonly #gridRequests = new WeakMap<object, Slot>();
+  readonly #gridRequests = new WeakMap<object, { slot: Slot; requested: Capabilities }>();
+  /** What each test asked for, by session id: Selenium Grid's request, or the client's own. */
+  readonly #requested = new Map<string, Capabilities>();
   readonly #uploads = new Map<string, string>();
   readonly #slotCapabilities = new Map<string, Capabilities>();
   #appium: AppiumDriver | undefined;
@@ -61,6 +72,16 @@ export class Node {
   #heartbeat: NodeJS.Timeout;
   #stopping = false;
   #statusPending = false;
+
+  readonly #health: NodeHealth | undefined;
+  /** Sessions whose afterTest hooks are running; their slot stays busy meanwhile. */
+  readonly #closing = new Set<string>();
+  /** Sessions the node deletes because the client never got them; their afterTest runs elsewhere. */
+  readonly #discarding = new Set<string>();
+  /** Sessions being deleted: Appium drops them from its list before the driver's teardown ends. */
+  readonly #quitting = new Set<string>();
+  #joined = false;
+  #registrationDeferred = false;
 
   constructor(server: AppiumServer, options: NodeOptions) {
     this.#options = options;
@@ -86,7 +107,8 @@ export class Node {
           stereotype,
         };
       }),
-      availability: 'UP',
+      // With a health module the node joins Selenium Grid once its device is ready.
+      availability: options.health ? 'DOWN' : 'UP',
       heartbeatPeriod: HEARTBEAT_PERIOD,
       sessionTimeout: options.sessionTimeout,
       version: 'Appium',
@@ -99,8 +121,14 @@ export class Node {
       this.#addBiDiProxy(server);
     }
 
+    this.#health = options.health ? this.#createHealth() : undefined;
     this.#publisher = new EventPublisher(options.eventBus, this.#log, () => {
-      this.#log.info(`Registering ${options.externalUri} with ${options.eventBus}`);
+      if (this.#status.availability === 'DOWN') {
+        // Selenium Grid ignores a node that registers DOWN.
+        this.#registrationDeferred = true;
+        return;
+      }
+
       this.#register();
     });
     this.#log.info(`Connecting to ${options.eventBus}`);
@@ -114,6 +142,26 @@ export class Node {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       process.once(signal, () => void this.shutdown());
     }
+  }
+
+  /** Runs the health module, then its first check once Appium is ready. */
+  async startHealth(): Promise<void> {
+    const health = this.#health;
+    if (health && this.#options.health) {
+      try {
+        await health.setup(this.#options.health.setup, this.#options.health.options);
+      } catch (error) {
+        throw new Error(`The grid plugin's health module threw: ${messageOf(error)}`);
+      }
+      void this.#waitForAppium()
+        .then(() => health.start())
+        .catch((error: unknown) => this.#log.error(`The health module stopped: ${messageOf(error)}`));
+    }
+  }
+
+  /** What `/status` shows about the node's health. */
+  getHealth(): HealthStatus | undefined {
+    return this.#health?.getStatus();
   }
 
   getStatus(): NodeStatus {
@@ -132,12 +180,15 @@ export class Node {
   reconcile(): void {
     const appium = this.#appium;
     const stale = this.#status.slots.filter(
-      (slot) => slot.session && appium && !appium.sessionExists(slot.session.sessionId)
+      (slot) =>
+        slot.session &&
+        appium &&
+        !this.#closing.has(slot.session.sessionId) &&
+        !this.#quitting.has(slot.session.sessionId) &&
+        !appium.sessionExists(slot.session.sessionId)
     );
-    stale.forEach((slot) => this.#close(slot, 'QUIT_COMMAND'));
-    if (stale.length) {
-      this.#completeDrainIfIdle();
-    }
+    // Gone without a quit the plugin saw, e.g. after --session-override.
+    stale.forEach((slot) => void this.#endTest(slot, 'QUIT_COMMAND', 'lost'));
   }
 
   fireSessionEvent(sessionId: string, eventType: string, payload: unknown) {
@@ -178,12 +229,17 @@ export class Node {
   }
 
   onSessionCreated(sessionId: string, request: W3CCapabilities, capabilities: Capabilities): void {
+    if (this.#health?.owns(request)) {
+      return;
+    }
+
     const fromGrid = this.#gridRequests.get(request);
-    let slot = fromGrid;
+    let slot = fromGrid?.slot;
+    const requested = fromGrid?.requested ?? { ...request.firstMatch?.[0], ...request.alwaysMatch };
 
     if (!slot) {
       const free = this.#status.slots.filter((it) => !it.session && it !== this.#reserved);
-      slot = pickSlot(free, { ...request.firstMatch?.[0], ...request.alwaysMatch });
+      slot = pickSlot(free, requested);
 
       if (!slot) {
         this.#log.warn(
@@ -199,6 +255,7 @@ export class Node {
 
     const start = new Date().toISOString();
     slot.lastStarted = start;
+    this.#requested.set(sessionId, requested);
     slot.session = {
       capabilities,
       sessionId,
@@ -222,12 +279,22 @@ export class Node {
     }
   }
 
-  onSessionClosed(sessionId: string, reason: SessionClosedReason): void {
+  /** A deleteSession for this session has started. */
+  onSessionClosing(sessionId: string): void {
+    this.#quitting.add(sessionId);
+  }
+
+  onSessionClosed(
+    sessionId: string,
+    reason: SessionClosedReason,
+    outcome: TestOutcome,
+    error?: Error
+  ): void {
+    this.#quitting.delete(sessionId);
     this.#releaseUploads(sessionId);
     const slot = this.#findSlot(sessionId);
     if (slot) {
-      this.#close(slot, reason);
-      this.#completeDrainIfIdle();
+      void this.#endTest(slot, reason, outcome, error);
     }
   }
 
@@ -237,6 +304,7 @@ export class Node {
     }
 
     this.#stopping = true;
+    this.#health?.stop();
     clearInterval(this.#heartbeat);
     clearInterval(this.#registration);
     this.#drain();
@@ -257,6 +325,7 @@ export class Node {
     }
 
     slot.session = null;
+    this.#requested.delete(session.sessionId);
     this.#releaseUploads(session.sessionId);
 
     this.#log.info(`Session ${session.sessionId} closed (${reason}), slot ${slot.id.id} is free`);
@@ -355,7 +424,24 @@ export class Node {
       return;
     }
 
-    if (this.#reserved || this.#status.slots.some((it) => it.session)) {
+    // Selenium Grid resends a retried request at once, to the same free slot, so wait
+    // for a routine check rather than answer Retry.
+    if (this.#health?.checking && !this.#health.down && !this.#busy()) {
+      const gone = new AbortController();
+      res.once('close', () => gone.abort());
+      await this.#health.checked(gone.signal);
+      if (gone.signal.aborted) {
+        return;
+      }
+    }
+
+    if (this.#health?.out) {
+      const why = this.#health.down ? 'The node is out of Selenium Grid' : 'The device is busy';
+      fail(RETRY_EXCEPTION, `${why}: ${this.#health.reason}`);
+      return;
+    }
+
+    if (this.#busy()) {
       fail(RETRY_EXCEPTION, 'The device is busy.');
       return;
     }
@@ -366,28 +452,41 @@ export class Node {
     this.#reserved = slot;
 
     // Selenium Grid gives up after its session timeout and closes the connection.
-    let abandoned = false;
+    const gridGaveUp = new AbortController();
     res.once('close', () => {
-      abandoned = !res.writableFinished;
+      if (!res.writableFinished) {
+        gridGaveUp.abort(new Error('Selenium Grid stopped waiting for the node'));
+      }
     });
 
-    try {
-      const request = {
-        alwaysMatch: withSlotCapabilities(
-          this.#slotCapabilities.get(slot.id.id) ?? {},
-          capabilities
-        ),
-        firstMatch: [{}],
-      };
-      this.#gridRequests.set(request, slot);
-      const [sessionId, sessionCapabilities] = (await this.#execute('createSession', request)) as [
-        string,
-        Capabilities,
-      ];
+    const request = this.#requestFor(slot, capabilities);
+    this.#gridRequests.set(request, { slot, requested: capabilities });
+    const create = async () =>
+      (await this.#execute('createSession', request)) as [string, Capabilities];
 
-      if (abandoned) {
+    let sessionId: string | undefined;
+    let sessionCapabilities: Capabilities | undefined;
+    try {
+      if (this.#health) {
+        const result = await this.#health.startTest(capabilities, gridGaveUp.signal, create);
+        if ('retry' in result) {
+          fail(RETRY_EXCEPTION, result.retry);
+          return;
+        }
+
+        if ('notCreated' in result) {
+          fail(NOT_CREATED_EXCEPTION, result.notCreated);
+          return;
+        }
+
+        [sessionId, sessionCapabilities] = result.session;
+      } else {
+        [sessionId, sessionCapabilities] = await create();
+      }
+
+      if (gridGaveUp.signal.aborted) {
         this.#log.warn(`Selenium Grid stopped waiting for session ${sessionId}, deleting it`);
-        await this.#execute('deleteSession', sessionId).catch(() => {});
+        await this.#notCreated(sessionId, capabilities, sessionCapabilities, gridGaveUp.signal.reason);
         return;
       }
 
@@ -403,12 +502,51 @@ export class Node {
         },
       });
     } catch (error) {
+      if (sessionId) {
+        await this.#notCreated(sessionId, capabilities, sessionCapabilities ?? null, error);
+      }
       fail(NOT_CREATED_EXCEPTION, messageOf(error));
     } finally {
       this.#reserved = undefined;
+      this.#updateAvailability();
       if (this.#statusPending) {
         this.#publishStatus();
       }
+      this.#health?.notify();
+      this.#completeDrainIfIdle();
+    }
+  }
+
+  /** A createSession request for `slot`: the requested capabilities over the slot's own. */
+  #requestFor(
+    slot: Slot,
+    capabilities: Capabilities
+  ): { alwaysMatch: Capabilities; firstMatch: Capabilities[] } {
+    return {
+      alwaysMatch: withSlotCapabilities(this.#slotCapabilities.get(slot.id.id) ?? {}, capabilities),
+      firstMatch: [{}],
+    };
+  }
+
+  /** Deletes a test's session that the client never got; with health, runs afterTest hooks. */
+  async #notCreated(
+    sessionId: string,
+    requested: Capabilities,
+    capabilities: Capabilities | null,
+    error: unknown
+  ): Promise<void> {
+    await this.#discard(sessionId);
+    await this.#health?.notCreated({ id: sessionId, requested, capabilities, error });
+  }
+
+  /** Deletes a session that the client never got, without afterTest hooks or a check. */
+  async #discard(sessionId: string): Promise<void> {
+    this.#discarding.add(sessionId);
+    try {
+      await this.#execute('deleteSession', sessionId);
+    } catch {
+    } finally {
+      this.#discarding.delete(sessionId);
     }
   }
 
@@ -428,6 +566,131 @@ export class Node {
     }
 
     return result;
+  }
+
+  /** Runs afterTest hooks and, for a lost test, the check, before the slot is freed. */
+  async #endTest(
+    slot: Slot,
+    reason: SessionClosedReason,
+    outcome: TestOutcome,
+    error?: Error
+  ): Promise<void> {
+    const session = slot.session;
+    if (!session || this.#closing.has(session.sessionId)) {
+      return;
+    }
+
+    const id = session.sessionId;
+    if (this.#health && !this.#discarding.has(id)) {
+      this.#closing.add(id);
+      try {
+        await this.#health.endTest({
+          id,
+          requested: this.#requested.get(id) ?? {},
+          capabilities: session.capabilities,
+          outcome,
+          ...(error ? { error } : {}),
+        });
+      } finally {
+        this.#closing.delete(id);
+      }
+    }
+
+    if (slot.session?.sessionId !== id) {
+      this.#health?.notify();
+      return;
+    }
+
+    // Out before Selenium Grid frees the slot, so it can't send the next test meanwhile.
+    this.#updateAvailability(true);
+    this.#close(slot, reason);
+    this.#updateAvailability();
+    this.#health?.notify();
+    this.#completeDrainIfIdle();
+  }
+
+  /**
+   * DOWN while the health module keeps the node out (see NodeHealth.down); never
+   * while a test runs, since Selenium Grid drops the routes of a node it removes.
+   */
+  #updateAvailability(ending = false): void {
+    const current = this.#status.availability;
+    if (current === 'DRAINING' || this.#stopping || this.#reserved) {
+      return;
+    }
+
+    if (!ending && this.#status.slots.some((it) => it.session)) {
+      return;
+    }
+
+    const next = this.#health?.down ? 'DOWN' : 'UP';
+    if (next === current) {
+      return;
+    }
+
+    this.#status.availability = next;
+    if (next === 'DOWN') {
+      // The reasons themselves were logged when they came up.
+      this.#log.info(`Out of Selenium Grid: ${this.#health?.reason}`);
+      this.#publishStatus();
+      return;
+    }
+
+    this.#log.info(this.#joined ? 'Back in Selenium Grid' : 'Joining Selenium Grid');
+    this.#joined = true;
+    // A node-status can't lift DOWN in Selenium Grid's model; a heartbeat can, and it
+    // registers the node again if Selenium Grid has removed it.
+    this.#publish('node-heartbeat', this.#status);
+    if (this.#registrationDeferred) {
+      this.#registrationDeferred = false;
+      this.#register();
+    }
+  }
+
+  #createHealth(): NodeHealth {
+    return new NodeHealth({
+      log: this.#log,
+      sessionTimeout: this.#options.sessionTimeout,
+      defaultCapabilities: this.#options.defaultCapabilities,
+      requestFor: (capabilities) => {
+        const slot = this.#status.slots.find((slot) => matches(slot.stereotype, capabilities));
+        if (!slot) {
+          throw new Error('No slot of this node matches these capabilities');
+        }
+
+        return this.#requestFor(slot, capabilities);
+      },
+      execute: (command, ...args) => this.#execute(command, ...args),
+      discard: (sessionId) => this.#discard(sessionId),
+      busy: () => this.#busy(),
+      stopping: () => this.#stopping,
+      update: () => {
+        this.#updateAvailability();
+        this.#completeDrainIfIdle();
+      },
+    });
+  }
+
+  /** Appium hands plugins its driver with a request, so ask Appium for its status. */
+  async #waitForAppium(): Promise<void> {
+    const url = `${this.#options.localUri}/status`;
+    const since = Date.now();
+    let warned = false;
+    while (!this.#appium && !this.#stopping) {
+      await requestStatus(url);
+      if (!this.#appium && !warned && Date.now() - since > 30_000) {
+        warned = true;
+        this.#log.warn(`Still waiting to reach Appium at ${url} to start the health module`);
+      }
+      if (!this.#appium) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000).unref());
+      }
+    }
+  }
+
+  /** A test is starting, running or ending on the node. */
+  #busy(): boolean {
+    return !!this.#reserved || this.#closing.size > 0 || this.#status.slots.some((it) => it.session);
   }
 
   #findSlot(sessionId: string): Slot | undefined {
@@ -450,8 +713,8 @@ export class Node {
     if (
       this.#status.availability !== 'DRAINING' ||
       this.#stopping ||
-      this.#reserved ||
-      this.#status.slots.some((slot) => slot.session)
+      this.#health?.checking ||
+      this.#busy()
     ) {
       return;
     }
@@ -498,6 +761,7 @@ export class Node {
 
   /** Selenium Grid reads `/status` once it accepts the node, so announce until then. */
   #register(): void {
+    this.#log.info(`Registering ${this.#options.externalUri} with ${this.#options.eventBus}`);
     this.#contactedByGrid = false;
     clearInterval(this.#registration);
 
@@ -608,4 +872,20 @@ function withSlotCapabilities(own: Capabilities, requested: Capabilities): Capab
 
 function hasApp(capabilities: Capabilities): boolean {
   return APP_CAPABILITIES.some((name) => capabilities[name] != null && capabilities[name] !== '');
+}
+
+/**
+ * Asks Appium's own /status, so the plugin sees Appium; the answer doesn't matter. Appium
+ * may serve HTTPS with a certificate that doesn't name its local address.
+ */
+function requestStatus(url: string): Promise<void> {
+  return new Promise((resolve) => {
+    const get = url.startsWith('https:') ? https.get : http.get;
+    const req = get(url, { rejectUnauthorized: false, timeout: 5_000 }, (res) => {
+      res.resume();
+      res.once('end', () => resolve());
+    });
+    req.once('timeout', () => req.destroy());
+    req.once('error', () => resolve());
+  });
 }
