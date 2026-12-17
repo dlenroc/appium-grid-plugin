@@ -211,25 +211,39 @@ export class Node {
   async uploadFile(sessionId: string, base64Zip: string): Promise<string> {
     let root = this.#uploads.get(sessionId);
     if (!root) {
-      root = await tempDir.openDir();
-      this.#uploads.set(sessionId, root);
+      const created = await tempDir.openDir();
+      // Another upload of this session may have made its folder meanwhile.
+      root = this.#uploads.get(sessionId) ?? created;
+      if (root === created) {
+        this.#uploads.set(sessionId, root);
+      } else {
+        await rm(created, { recursive: true, force: true });
+      }
     }
 
-    const target = await mkdtemp(path.join(root, 'upload-'));
-    const archive = path.join(root, `${path.basename(target)}.zip`);
-    await writeFile(archive, Buffer.from(base64Zip, 'base64'));
     try {
-      await zip.extractAllTo(archive, target);
+      const target = await mkdtemp(path.join(root, 'upload-'));
+      const archive = path.join(root, `${path.basename(target)}.zip`);
+      await writeFile(archive, Buffer.from(base64Zip, 'base64'));
+      try {
+        await zip.extractAllTo(archive, target);
+      } finally {
+        await rm(archive, { force: true });
+      }
+
+      const files = await readdir(target);
+      if (files.length !== 1) {
+        throw new Error(`Expected there to be only 1 file. There were: ${files.length}`);
+      }
+
+      return path.join(target, files[0]!);
     } finally {
-      await rm(archive, { force: true });
+      // A quit during the upload found no folder to remove, or removed it too early.
+      if (this.#appium && !this.#appium.sessionExists(sessionId)) {
+        this.#releaseUploads(sessionId);
+        await rm(root, { recursive: true, force: true }).catch(() => {});
+      }
     }
-
-    const files = await readdir(target);
-    if (files.length !== 1) {
-      throw new Error(`Expected there to be only 1 file. There were: ${files.length}`);
-    }
-
-    return path.join(target, files[0]!);
   }
 
   onSessionCreated(sessionId: string, request: W3CCapabilities, capabilities: Capabilities): void {
