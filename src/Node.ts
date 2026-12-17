@@ -205,6 +205,11 @@ export class Node {
     stale.forEach((slot) => void this.#endTest(slot, 'QUIT_COMMAND', 'lost'));
   }
 
+  /** A session that Selenium Grid created and the node tracks. */
+  isGridSession(sessionId: string): boolean {
+    return !!this.#findSlot(sessionId) && !this.#direct.has(sessionId);
+  }
+
   fireSessionEvent(sessionId: string, eventType: string, payload: unknown) {
     const timestamp = new Date().toISOString();
     this.#publish('session-event', {

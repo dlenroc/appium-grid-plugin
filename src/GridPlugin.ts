@@ -1,5 +1,5 @@
 import type { AppiumServer, ServerArgs } from '@appium/types';
-import { isProtocolResponseEnvelope } from '@appium/base-driver';
+import { errors, isProtocolResponseEnvelope } from '@appium/base-driver';
 import { BasePlugin } from '@appium/base-plugin';
 import { net, util } from '@appium/support';
 import os from 'node:os';
@@ -110,6 +110,7 @@ export class GridPlugin extends BasePlugin {
     file: string,
     sessionId: string
   ) {
+    GridPlugin.#gridOnly(sessionId);
     return GridPlugin.#node.uploadFile(sessionId, file);
   }
 
@@ -120,7 +121,15 @@ export class GridPlugin extends BasePlugin {
     payload: unknown,
     sessionId: string
   ) {
+    GridPlugin.#gridOnly(sessionId);
     return GridPlugin.#node.fireSessionEvent(sessionId, eventType, payload);
+  }
+
+  /** Appium alone doesn't know Selenium Grid's commands, so other sessions don't get them. */
+  static #gridOnly(sessionId: string): void {
+    if (!GridPlugin.#node.isGridSession(sessionId)) {
+      throw new errors.UnknownCommandError();
+    }
   }
 
   async deleteSession(next: () => Promise<unknown>, _driver: unknown, sessionId: string) {
