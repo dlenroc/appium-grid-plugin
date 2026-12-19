@@ -11,6 +11,8 @@ const FLAG_LONG = 0x02;
 const FLAG_COMMAND = 0x04;
 const GREETING_SIZE = 64;
 const RECONNECT_DELAY_MS = 1_000;
+/** As ZeroMQ's ZMQ_HANDSHAKE_IVL: a peer that doesn't answer the greeting by then is left. */
+const HANDSHAKE_TIMEOUT_MS = 30_000;
 /** Messages waiting to be sent before new ones are dropped: ZeroMQ's default ZMQ_SNDHWM. */
 const HIGH_WATER_MARK = 1_000;
 
@@ -62,6 +64,11 @@ export class EventPublisher {
     let buffer = Buffer.alloc(0);
     let greeted = false;
 
+    // E.g. the hub's HTTP port, which waits for an HTTP request.
+    socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => {
+      this.#warnOnce(`${this.address} did not answer as the hub's --subscribe-events. Retrying`);
+      socket.destroy();
+    });
     socket.write(greeting());
     socket.on('data', (chunk) => {
       if (this.#closed) {
@@ -126,6 +133,12 @@ export class EventPublisher {
       if (!this.#closed) {
         if (wasReady) {
           this.log.warn(`Lost connection to ${this.address}, reconnecting`);
+        } else {
+          // E.g. the hub's --publish-events: ZeroMQ closes a PUB-XPUB pair after the handshake.
+          this.#warnOnce(
+            `${this.address} closed the connection before the node joined; check that it is ` +
+              `the hub's --subscribe-events. Retrying`
+          );
         }
 
         this.#retryTimer = setTimeout(() => this.connect(), RECONNECT_DELAY_MS);
@@ -190,7 +203,7 @@ export class EventPublisher {
     });
   }
 
-  /** Warns once until the next handshake, not on every retry. */
+  /** Warns once until the node joins, not on every retry. */
   #warnOnce(message: string): void {
     if (!this.#failing) {
       this.#failing = true;
@@ -201,6 +214,7 @@ export class EventPublisher {
   #markReady(): void {
     clearTimeout(this.#readyTimer);
     if (!this.#ready) {
+      this.#failing = false;
       this.#ready = true;
       this.onReady();
     }
@@ -226,8 +240,8 @@ export class EventPublisher {
 
     switch (name) {
       case 'READY':
+        socket.setTimeout(0);
         // Messages sent before the first subscription are dropped.
-        this.#failing = false;
         this.#readyTimer = setTimeout(() => this.#markReady(), 2_000);
         break;
       case 'SUBSCRIBE':
