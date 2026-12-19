@@ -1,5 +1,5 @@
 import type { AppiumServer } from '@appium/types';
-import { isProtocolResponseEnvelope } from '@appium/base-driver';
+import { DELETE_SESSION_COMMAND, isProtocolResponseEnvelope, METHOD_MAP } from '@appium/base-driver';
 import { logger, tempDir, zip } from '@appium/support';
 import type { IRouter, Request, Response } from 'express';
 import { Buffer } from 'node:buffer';
@@ -31,7 +31,27 @@ export type W3CCapabilities = {
 export type AppiumDriver = {
   executeCommand(command: string, ...args: unknown[]): Promise<unknown>;
   sessionExists(sessionId: string): boolean;
+  proxyActive(sessionId: string): boolean;
+  proxyRouteIsAvoided(sessionId: string, method: string, url: string, body?: unknown): boolean;
 };
+
+type Route = { method: string; path: string; params: string[] };
+
+/** Session commands with their route, the first for each, to forward them as Appium's HTTP layer does. */
+const ROUTES = new Map<string, Route>();
+for (const [path, methods] of Object.entries(METHOD_MAP)) {
+  for (const [method, spec] of Object.entries(methods)) {
+    const { command, payloadParams } = spec as {
+      command?: string;
+      payloadParams?: { required?: unknown[]; optional?: unknown[] };
+    };
+    const { required = [], optional = [] } = payloadParams ?? {};
+    // Routes that take one of several sets of parameters can't be told apart from the arguments.
+    if (command && path.includes(':sessionId') && !ROUTES.has(command) && !required.some(Array.isArray)) {
+      ROUTES.set(command, { method, path, params: [...required, ...optional] as string[] });
+    }
+  }
+}
 
 export type SlotOptions = {
   stereotype: Capabilities;
@@ -711,7 +731,10 @@ export class Node {
       throw new Error('Appium is not ready yet');
     }
 
-    const result = await this.#appium.executeCommand(command, ...args);
+    const forward = this.#forwarded(command, args);
+    const result = forward
+      ? await this.#appium.executeCommand('proxyCommand', ...forward)
+      : await this.#appium.executeCommand(command, ...args);
     if (isProtocolResponseEnvelope(result)) {
       const envelope = result as { value?: unknown; error?: unknown };
       if (envelope.error) {
@@ -722,6 +745,36 @@ export class Node {
     }
 
     return result;
+  }
+
+  /**
+   * The proxyCommand arguments for a command that Appium's HTTP layer would forward to the
+   * driver's own server, e.g. most commands of the chromium driver, which has no method for them.
+   */
+  #forwarded(command: string, args: unknown[]): [string, string, unknown, string] | undefined {
+    const route = ROUTES.get(command);
+    const names = route?.path.match(/:\w+/g) ?? [];
+    if (!route || command === DELETE_SESSION_COMMAND || args.length < names.length) {
+      return undefined;
+    }
+
+    // As Appium passes them: the body's parameters, then the URL's in reverse, the session id last.
+    const values = args.slice(args.length - names.length).reverse();
+    const sessionId = String(values[0]);
+    if (!this.#appium!.proxyActive(sessionId)) {
+      return undefined;
+    }
+
+    const url = names.reduce((it, name, i) => it.replace(name, String(values[i])), route.path);
+    const params = route.params.slice(0, args.length - names.length);
+    // Like the JSON a client sends: an argument left out is no key, which e.g. the timeouts command needs.
+    const body =
+      route.method === 'POST'
+        ? Object.fromEntries(params.flatMap((it, i) => (args[i] === undefined ? [] : [[it, args[i]]])))
+        : undefined;
+    return this.#appium!.proxyRouteIsAvoided(sessionId, route.method, url, body)
+      ? undefined
+      : [url, route.method, body, sessionId];
   }
 
   /** Runs afterTest hooks and, for a lost test, the check, before the slot is freed. */

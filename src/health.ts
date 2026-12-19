@@ -151,7 +151,8 @@ export interface Session {
   /** What the driver returned. */
   readonly capabilities: Readonly<Capabilities>;
   /**
-   * Runs a driver command by its method name, with its arguments but not the session id.
+   * Runs a driver command by its method name, with its arguments but not the session id, as Appium
+   * runs a client's request: commands that a driver such as Chromium passes on go to its own server.
    *
    * @throws The driver's error.
    * @example
