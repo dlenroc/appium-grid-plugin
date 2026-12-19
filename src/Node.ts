@@ -507,7 +507,12 @@ export class Node {
     });
 
     router.get(`${basePath}/readyz`, (_: Request, res: Response) => {
-      res.status(this.#publisher.ready ? 200 : 503).end();
+      // As Selenium's NodeServer: ready when the event bus is and a test can start.
+      const ready = this.#publisher.ready && !this.#busy();
+      res
+        .status(ready ? 200 : 503)
+        .type('text/plain')
+        .send(ready ? 'Node has capacity available' : 'Node has no capacity available');
     });
 
     router.use(route(''), (req: Request, res: Response, next: () => void) => {
