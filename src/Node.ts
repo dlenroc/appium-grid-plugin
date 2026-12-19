@@ -317,6 +317,13 @@ export class Node {
     // Exact: Selenium Grid's createSession runs inside the request being served.
     const fromGrid = this.#starting?.request === request ? this.#starting : undefined;
     if (fromGrid) {
+      // As LocalNode.createExternalSession: the requested capabilities under the session's, but
+      // not a requested webSocketUrl the session didn't give.
+      for (const [name, value] of Object.entries(fromGrid.requested)) {
+        if (!(name in capabilities) && name !== 'webSocketUrl') {
+          capabilities[name] = value;
+        }
+      }
       // Before Selenium Grid sees the capabilities: in the event, the slot and the response.
       this.#rewriteWebSocketUrl(sessionId, capabilities);
     }
