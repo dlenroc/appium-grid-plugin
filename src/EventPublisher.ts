@@ -27,6 +27,12 @@ export class EventPublisher {
   #subscribed = false;
   /** Messages the current connection has not sent yet. */
   #queue = { size: 0 };
+  /**
+   * Messages published while reconnecting, sent once the connection is back: as ZeroMQ's PUB
+   * socket, whose pipe to a connected peer outlives a reconnect and keeps queued messages.
+   */
+  #pending: string[][] = [];
+  #everReady = false;
   #dropping = false;
   #readyTimer: NodeJS.Timeout | undefined;
   #retryTimer: NodeJS.Timeout | undefined;
@@ -149,7 +155,13 @@ export class EventPublisher {
   publish(frames: string[]): boolean {
     const socket = this.#socket;
     if (!this.#ready || !socket) {
-      return false;
+      // Before the first subscriber ZeroMQ drops messages; after it, it keeps them.
+      if (!this.#everReady || this.#closed || this.#pending.length >= HIGH_WATER_MARK) {
+        return false;
+      }
+
+      this.#pending.push(frames);
+      return true;
     }
 
     // As a ZeroMQ PUB socket does when the subscriber doesn't read, e.g. a stopped hub.
@@ -216,6 +228,10 @@ export class EventPublisher {
     if (!this.#ready) {
       this.#failing = false;
       this.#ready = true;
+      this.#everReady = true;
+      const pending = this.#pending;
+      this.#pending = [];
+      pending.forEach((frames) => this.publish(frames));
       this.onReady();
     }
   }
