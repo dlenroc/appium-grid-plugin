@@ -595,8 +595,15 @@ export class Node {
       // Throws for capabilities that Appium rejects, e.g. a standard one inside appium:options.
       const request = this.#requestFor(slot, capabilities);
       starting.request = request;
-      const create = async () =>
-        (await this.#execute('createSession', request)) as [string, Capabilities];
+      const create = async () => {
+        const created = (await this.#execute('createSession', request)) as [string, Capabilities];
+        // A plugin after this one that answers createSession itself, e.g. relaxed-caps, keeps
+        // GridPlugin.createSession from seeing it.
+        if (!this.#sessions.has(created[0])) {
+          this.onSessionCreated(created[0], request, created[1]);
+        }
+        return created;
+      };
 
       if (this.#health) {
         const result = await this.#health.startTest(capabilities, gridGaveUp.signal, create);
