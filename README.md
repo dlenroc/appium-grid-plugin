@@ -63,6 +63,9 @@ server:
 
 Appium, not `session-timeout`, ends idle sessions: after `appium:newCommandTimeout` (60 s).
 
+Stopping Appium (SIGINT, SIGTERM) ends the running test. To let it finish, drain the node
+through Selenium Grid: the node stops Appium once the test ends.
+
 ## Health
 
 A health module keeps a broken device out of Selenium Grid:
