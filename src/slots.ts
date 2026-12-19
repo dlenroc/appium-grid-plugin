@@ -23,7 +23,25 @@ const APP_CAPABILITIES = ['appium:app', 'appium:appPackage', 'appium:bundleId'];
  * looking inside appium:options, else a request Grid sent here is retried here at once, forever.
  */
 export function matchingSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
-  return slots.find((slot) => differences(slot.stereotype, requested).length === 0);
+  const matching = slots.filter((slot) => differences(slot.stereotype, requested).length === 0);
+  // The slot Selenium Grid chose among them: the one whose platformName, browserVersion and
+  // platformVersion are the requested ones, before one that Grid matched by family or version.
+  return matching.find((slot) => sameKind(slot.stereotype, requested)) ?? matching[0];
+}
+
+/** Whether the stereotype has the platform and versions that the request names, as written. */
+function sameKind(stereotype: Capabilities, request: Capabilities): boolean {
+  const named = (name: string) => request[name] != null && request[name] !== '';
+  return (
+    (!named('platformName') || same(stereotype['platformName'], request['platformName'])) &&
+    (!named('browserVersion') ||
+      request['browserVersion'] === 'stable' ||
+      same(stereotype['browserVersion'], request['browserVersion'])) &&
+    // As Selenium Grid's DefaultSlotMatcher: every requested platformVersion, as is.
+    Object.keys(request)
+      .filter((name) => name.includes('platformVersion'))
+      .every((name) => isDeepStrictEqual(stereotype[name], request[name]))
+  );
 }
 
 /** Selenium Grid matches these with its own rules, such as platform families. */
