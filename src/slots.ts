@@ -19,12 +19,11 @@ export function slotCapabilities(
 const APP_CAPABILITIES = ['appium:app', 'appium:appPackage', 'appium:bundleId'];
 
 /**
- * The first slot whose stereotype agrees with the request, with appium:options unpacked.
- * Selenium Grid matches the same way, but doesn't look inside appium:options.
+ * The first slot whose stereotype agrees with the request, as Selenium Grid matches: without
+ * looking inside appium:options, else a request Grid sent here is retried here at once, forever.
  */
 export function matchingSlot(slots: Slot[], requested: Capabilities): Slot | undefined {
-  const request = unpacked(requested);
-  return slots.find((slot) => differences(slot.stereotype, request).length === 0);
+  return slots.find((slot) => differences(slot.stereotype, requested).length === 0);
 }
 
 /** Selenium Grid matches these with its own rules, such as platform families. */
@@ -46,15 +45,6 @@ function differences(stereotype: Capabilities, request: Capabilities): string[] 
   }
 
   return names;
-}
-
-/** The request with appium:options unpacked as Appium does; as is when Appium would reject it. */
-function unpacked(requested: Capabilities): Capabilities {
-  try {
-    return promoteAppiumOptionsForObject({ ...requested });
-  } catch {
-    return requested;
-  }
 }
 
 /** As Selenium Grid: a requested string matches the offered value as text, without case. */

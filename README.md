@@ -38,8 +38,8 @@ stereotype's `platformName`, then `--default-capabilities`. Object capabilities,
 
 Selenium Grid matches an unknown `platformName`, such as `roku`, to any platform: add
 a capability such as `appium:automationName` to the stereotype, and ask for it in tests, to
-tell such devices apart. Selenium Grid
-doesn't look inside `appium:options`; a node that doesn't match lets it try another.
+tell such devices apart. Neither Selenium Grid nor the node looks inside
+`appium:options`, so tests can't pick a slot with them, and Appium uses them over the slot's.
 
 Slots are tried in order; a node runs one session at a time. A slot without a
 capability, other than `browserName`, matches any value of it. Selenium Grid itself sends a

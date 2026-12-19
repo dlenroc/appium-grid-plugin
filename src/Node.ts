@@ -572,8 +572,8 @@ export class Node {
     const { 'se:remoteUrl': _, ...capabilities }: Capabilities = req.body.desiredCapabilities;
     const slot = matchingSlot(this.#status.slots, capabilities);
     if (!slot) {
-      // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As
-      // Selenium Grid's LocalNode does: Retry, so Selenium Grid tries another node.
+      // Selenium Grid matches as the node does, so not for a request it sent. As Selenium
+      // Grid's LocalNode does: Retry.
       fail(RETRY_EXCEPTION, 'No slot matched the requested capabilities.');
       return;
     }
