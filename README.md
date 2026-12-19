@@ -21,7 +21,7 @@ appium plugin install --source npm @dlenroc/appium-grid-plugin
 | `health`              |                         | [Health](#health) module file                               |
 | `health-options`      |                         | Health module options                                       |
 
-On the command line, objects are JSON or a JSON file path, and `slots` is a file path.
+On the command line, objects are JSON or a JSON file path, and `slots` is a JSON file path.
 
 ## Usage
 
@@ -37,7 +37,8 @@ stereotype's `platformName`, then `--default-capabilities`. Object capabilities,
 `goog:chromeOptions`, merge with the slot's, and their `args` and `extensions` join.
 
 Selenium Grid matches an unknown `platformName`, such as `roku`, to any platform: add
-a capability such as `appium:automationName` to tell such devices apart. Selenium Grid
+a capability such as `appium:automationName` to the stereotype, and ask for it in tests, to
+tell such devices apart. Selenium Grid
 doesn't look inside `appium:options`; a node that doesn't match lets it try another.
 
 Slots are tried in order; a node runs one session at a time. A slot without a
@@ -74,13 +75,15 @@ export default ((node) => {
 }) satisfies HealthSetup;
 ```
 
-| API                                | Use                                     |
-| ---------------------------------- | --------------------------------------- |
-| `node.check(fn, { every })`        | Device check; throws if broken          |
-| `node.fail(name, reason, repair?)` | Takes the node out                      |
-| `node.pass(name)`                  | Lets it back once the check passes      |
-| `node.beforeTest(hook)`            | Runs before each Selenium Grid test     |
-| `node.afterTest(hook)`             | Runs after it, with its `outcome`       |
-| `withSession(caps, fn)`            | Runs `fn` on a session Grid doesn't see |
+| API                                | Use                                         |
+| ---------------------------------- | ------------------------------------------- |
+| `node.check(fn, { every })`        | Device check; throws if broken; `every` ms  |
+| `node.fail(name, reason, repair?)` | Takes the node out; no check runs meanwhile |
+| `node.pass(name)`                  | Closes the problem, then the check runs     |
+| `node.beforeTest(hook)`            | Runs before each Selenium Grid test         |
+| `node.afterTest(hook)`             | Runs after it, with its `outcome`           |
+| `withSession(caps, fn)`            | Runs `fn` on a session Grid doesn't see     |
 
-Appium's `/status` shows the node's state under `health`.
+Call `node.pass` from the repair or your own code, not from the check. A failed check
+runs again after 30 s. The module gets `health-options` as its second argument. Appium's
+`/status` shows the node's state under `health`.
