@@ -285,11 +285,24 @@ export class NodeHealth {
     }
   }
 
-  /** Runs afterTest hooks and, for a lost test, the check, while the slot is still busy. */
-  async endTest(test: TestEnd): Promise<void> {
+  /**
+   * Runs afterTest hooks and, for a lost test, the check, while the slot is still busy; while
+   * `othersRunning` (another session has the device) the check runs once the node is idle, and
+   * the node stays out until it has.
+   */
+  async endTest(test: TestEnd, othersRunning: () => boolean = () => false): Promise<void> {
     await this.#runAfterTest(test);
     if (test.outcome === 'lost' && this.#check && !this.#problems.size && !this.#host.stopping()) {
       this.#log.info(`Session ${test.id} ended without a quit, so the device check runs`);
+      if (othersRunning()) {
+        this.#rejoining++;
+        void this.#checkWhenIdle().finally(() => {
+          this.#rejoining--;
+          this.#host.update();
+        });
+        return;
+      }
+
       await this.#runCheck();
     }
   }

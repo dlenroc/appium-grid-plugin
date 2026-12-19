@@ -817,13 +817,18 @@ export class Node {
 
     if (this.#health && tracked.hooks) {
       tracked.state = 'closing';
-      await this.#health.endTest({
-        id,
-        requested: tracked.requested,
-        capabilities: session.capabilities,
-        outcome,
-        ...(error ? { error } : {}),
-      });
+      // E.g. the session that replaced it with --session-override, which the node records after.
+      const othersRunning = () => [...this.#sessions.keys()].some((it) => it !== id);
+      await this.#health.endTest(
+        {
+          id,
+          requested: tracked.requested,
+          capabilities: session.capabilities,
+          outcome,
+          ...(error ? { error } : {}),
+        },
+        othersRunning
+      );
     }
 
     if (this.#sessions.get(id) !== tracked) {
