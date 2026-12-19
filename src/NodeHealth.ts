@@ -217,6 +217,8 @@ export class NodeHealth {
         createSignal = limit;
         const test: Health.TestStart = { requested, createSession, ...this.#context(limit) };
         for (const hook of this.#beforeTest) {
+          // After a time-out or an abort the start has failed: the next hooks don't run.
+          limit.throwIfAborted();
           await hook(test);
         }
       });
