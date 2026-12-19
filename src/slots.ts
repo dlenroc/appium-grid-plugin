@@ -57,9 +57,10 @@ function unpacked(requested: Capabilities): Capabilities {
   }
 }
 
+/** As Selenium Grid: a requested string matches the offered value as text, without case. */
 function same(offered: unknown, requested: unknown): boolean {
-  return typeof offered === 'string' && typeof requested === 'string'
-    ? offered.toLowerCase() === requested.toLowerCase()
+  return typeof requested === 'string' && offered != null
+    ? String(offered).toLowerCase() === requested.toLowerCase()
     : isDeepStrictEqual(offered, requested);
 }
 
