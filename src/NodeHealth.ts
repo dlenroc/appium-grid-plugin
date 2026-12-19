@@ -396,6 +396,8 @@ export class NodeHealth {
     try {
       await this.#limited('the check', undefined, async (signal) => {
         await Promise.all(this.#deleting);
+        // Given up while it waited: the check that runs now is a later one.
+        signal.throwIfAborted();
         await check(this.#context(signal));
       });
       if (this.#failure !== undefined) {
