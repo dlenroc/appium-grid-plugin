@@ -1,6 +1,6 @@
 {
   "name": "@dlenroc/appium-grid-plugin",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Registers Appium as a node in Selenium Grid 4",
   "keywords": [
     "grid",
