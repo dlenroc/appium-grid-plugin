@@ -252,7 +252,7 @@ export class NodeHealth {
         );
         // The client is gone, but the failed start may still mean a broken device.
         if (this.#check && !this.#problems.size && !this.#host.stopping()) {
-          await this.#runCheck();
+          await this.#scope.runInAsyncScope(() => this.#runCheck());
         }
         return { notCreated: message };
       }
@@ -270,7 +270,8 @@ export class NodeHealth {
         return { retry: `The node is out of Selenium Grid: ${this.reason}` };
       }
 
-      if (!(await this.#runCheck())) {
+      // In the module's scope: the check's session must not tag the test's log lines.
+      if (!(await this.#scope.runInAsyncScope(() => this.#runCheck()))) {
         this.#log.info(
           `The test failed to start (${message}) and the device check failed, so another node will be tried`
         );
@@ -296,14 +297,16 @@ export class NodeHealth {
       this.#log.info(`Session ${test.id} ended without a quit, so the device check runs`);
       if (othersRunning()) {
         this.#rejoining++;
-        void this.#checkWhenIdle().finally(() => {
-          this.#rejoining--;
-          this.#host.update();
-        });
+        void this.#scope.runInAsyncScope(() =>
+          this.#checkWhenIdle().finally(() => {
+            this.#rejoining--;
+            this.#host.update();
+          })
+        );
         return;
       }
 
-      await this.#runCheck();
+      await this.#scope.runInAsyncScope(() => this.#runCheck());
     }
   }
 
