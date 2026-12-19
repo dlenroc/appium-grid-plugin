@@ -633,6 +633,14 @@ export class Node {
       }
 
       const ended = this.#ended(sessionId);
+      if (this.#stopping && !gridGaveUp.signal.aborted && !ended) {
+        // Appium deleted its sessions when the signal came; one created since outlives Appium.
+        this.#log.warn(`Appium is stopping, deleting session ${sessionId} before the test starts`);
+        await this.#notCreated(sessionId, capabilities, sessionCapabilities, new Error('Appium is stopping'));
+        fail(RETRY_EXCEPTION, 'The node is shutting down.');
+        return;
+      }
+
       if (gridGaveUp.signal.aborted || ended) {
         if (ended) {
           this.#log.warn(
