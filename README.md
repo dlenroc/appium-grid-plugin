@@ -41,7 +41,9 @@ a capability such as `appium:automationName` to tell such devices apart. Seleniu
 doesn't look inside `appium:options`; a node that doesn't match lets it try another.
 
 Slots are tried in order; a node runs one session at a time. A slot without a
-capability, other than `browserName`, matches any value of it:
+capability, other than `browserName`, matches any value of it. Selenium Grid itself sends a
+request with `appium:platformVersion` only to a slot with the same value, so add it to the
+stereotype if tests ask for it:
 
 ```yaml
 server:
