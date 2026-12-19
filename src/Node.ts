@@ -885,7 +885,7 @@ export class Node {
 
     const url = new URL(gridUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/session/${sessionId}/se/bidi`;
+    url.pathname = `${subPath(url)}/session/${sessionId}/se/bidi`;
     capabilities['webSocketUrl'] = url.toString();
   }
 
@@ -911,7 +911,11 @@ export class Node {
       },
     };
 
-    void server.addWebSocketHandler(`${basePath}/session/:sessionId/se/bidi`, proxy as never);
+    // Selenium Grid's router forwards the path the client used, with the Grid's sub-path.
+    for (const prefix of new Set(['', subPath(new URL(this.#options.gridUrl!))])) {
+      const route = `${basePath}${prefix}/session/:sessionId/se/bidi`;
+      void server.addWebSocketHandler(route, proxy as never);
+    }
   }
 
   /**
@@ -959,6 +963,11 @@ export class Node {
   #publish(event: string, data: unknown): void {
     this.#publisher.publish([event, this.#secretFrame, crypto.randomUUID(), JSON.stringify(data)]);
   }
+}
+
+/** The Selenium Grid URL's path, e.g. its --sub-path, without a trailing slash. */
+function subPath(gridUrl: URL): string {
+  return gridUrl.pathname.replace(/\/$/, '');
 }
 
 function sha256(text: string): Buffer {
