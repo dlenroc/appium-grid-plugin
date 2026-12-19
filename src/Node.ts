@@ -547,7 +547,9 @@ export class Node {
       return;
     }
 
-    const capabilities: Capabilities = req.body.desiredCapabilities;
+    // As Selenium's node: se:remoteUrl is where the client reached Selenium Grid, maybe with its
+    // credentials, and goes no further.
+    const { 'se:remoteUrl': _, ...capabilities }: Capabilities = req.body.desiredCapabilities;
     const slot = matchingSlot(this.#status.slots, capabilities);
     if (!slot) {
       // Only when Selenium Grid can't see the difference, e.g. inside appium:options. As
