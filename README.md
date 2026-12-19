@@ -17,7 +17,7 @@ appium plugin install --source npm @dlenroc/appium-grid-plugin
 | `external-url`        | Appium host's IP        | URL Selenium Grid reaches Appium at                         |
 | `event-bus`           | `tcp://<hub host>:4443` | Hub's `--subscribe-events`                                  |
 | `url`                 | `hub`, if set           | Selenium Grid URL for BiDi `webSocketUrl`                   |
-| `session-timeout`     | `300`                   | Seconds Selenium Grid waits for the node; health time limit |
+| `session-timeout`     | `300`                   | Seconds (up to 86400) Grid waits for the node; health limit |
 | `health`              |                         | [Health](#health) module file                               |
 | `health-options`      |                         | Health module options                                       |
 
