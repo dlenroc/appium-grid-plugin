@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http, { type IncomingMessage } from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
@@ -166,6 +167,7 @@ export class Node {
     this.#addRoutes(server.frontRouter);
     if (options.gridUrl) {
       this.#addBiDiProxy(server);
+      this.#addCdpProxy(server);
     }
 
     this.#health = options.health ? this.#createHealth() : undefined;
@@ -326,6 +328,7 @@ export class Node {
       }
       // Before Selenium Grid sees the capabilities: in the event, the slot and the response.
       this.#rewriteWebSocketUrl(sessionId, capabilities);
+      this.#addCdpUrl(sessionId, capabilities);
     }
 
     let slot = fromGrid?.slot;
@@ -956,6 +959,65 @@ export class Node {
     capabilities['webSocketUrl'] = url.toString();
   }
 
+  /** As LocalNode: se:cdp through Selenium Grid for a browser that reports its DevTools address. */
+  #addCdpUrl(sessionId: string, capabilities: Capabilities): void {
+    const gridUrl = this.#options.gridUrl;
+    if (!gridUrl || !debuggerAddress(capabilities)) {
+      return;
+    }
+
+    const url = new URL(gridUrl);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = `${subPath(url)}/session/${sessionId}/se/cdp`;
+    capabilities['se:cdp'] = url.toString();
+    // As Selenium's browser nodes; clients pick their CDP version by it.
+    capabilities['se:cdpVersion'] ??= capabilities['browserVersion'];
+  }
+
+  /**
+   * Serves `/session/{id}/se/cdp` as Selenium's ProxyNodeWebsockets: the browser's own DevTools
+   * socket, from its `/json/version`, which only this host can reach.
+   */
+  #addCdpProxy(server: AppiumServer): void {
+    const basePath = this.#options.basePath;
+    const proxy = {
+      handleUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+        const pathname = new URL(req.url ?? '', 'http://localhost').pathname;
+        const sessionId = /\/session\/([^/]+)\/se\/cdp$/.exec(pathname)?.[1];
+        const session = sessionId ? this.#sessions.get(sessionId)?.slot?.session : undefined;
+        const address = session && debuggerAddress(session.capabilities);
+        if (!address) {
+          socket.destroy();
+          return;
+        }
+
+        fetch(`http://${address}/json/version`)
+          .then((res) => res.json() as Promise<{ webSocketDebuggerUrl: string }>)
+          .then(({ webSocketDebuggerUrl }) => {
+            const target = new URL(webSocketDebuggerUrl);
+            const upstream = net.connect(Number(target.port), target.hostname, () => {
+              // The client's handshake, to the browser's path; the browser refuses an Origin.
+              const headers = Object.entries(req.headers)
+                .filter(([name]) => name !== 'host' && name !== 'origin')
+                .map(([name, value]) => `${name}: ${String(value)}`);
+              upstream.write(
+                [`GET ${target.pathname} HTTP/1.1`, `host: ${target.host}`, ...headers, '', ''].join('\r\n')
+              );
+              upstream.write(head);
+              socket.pipe(upstream).pipe(socket);
+            });
+            upstream.once('error', () => socket.destroy());
+            socket.once('error', () => upstream.destroy());
+          })
+          .catch(() => socket.destroy());
+      },
+    };
+
+    for (const prefix of new Set(['', subPath(new URL(this.#options.gridUrl!))])) {
+      void server.addWebSocketHandler(`${basePath}${prefix}/session/:sessionId/se/cdp`, proxy as never);
+    }
+  }
+
   /** Serves `/session/{id}/se/bidi` with Appium's own `/bidi/{id}` handler. */
   #addBiDiProxy(server: AppiumServer): void {
     const basePath = this.#options.basePath;
@@ -1035,6 +1097,14 @@ export class Node {
 /** The Selenium Grid URL's path, e.g. its --sub-path, without a trailing slash. */
 function subPath(gridUrl: URL): string {
   return gridUrl.pathname.replace(/\/$/, '');
+}
+
+/** The browser's DevTools address on this host, which Selenium's node reads the same way. */
+function debuggerAddress(capabilities: Capabilities): string | undefined {
+  const options = (capabilities['goog:chromeOptions'] ?? capabilities['ms:edgeOptions']) as
+    | { debuggerAddress?: unknown }
+    | undefined;
+  return typeof options?.debuggerAddress === 'string' ? options.debuggerAddress : undefined;
 }
 
 function sha256(text: string): Buffer {
