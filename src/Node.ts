@@ -1,6 +1,6 @@
 import type { AppiumServer } from '@appium/types';
-import { DELETE_SESSION_COMMAND, isProtocolResponseEnvelope, METHOD_MAP } from '@appium/base-driver';
-import { logger, tempDir, zip } from '@appium/support';
+import { DELETE_SESSION_COMMAND, errors, isProtocolResponseEnvelope, METHOD_MAP } from '@appium/base-driver';
+import { logger, tempDir, util, zip } from '@appium/support';
 import type { IRouter, Request, Response } from 'express';
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
@@ -21,6 +21,8 @@ const SECRET_HEADER = 'x-registration-secret';
 const RETRY_EXCEPTION = 'org.openqa.selenium.RetrySessionRequestException';
 const NOT_CREATED_EXCEPTION = 'org.openqa.selenium.SessionNotCreatedException';
 const HEARTBEAT_PERIOD = 60_000;
+/** Selenium Grid's SessionEventData accepts these event types. */
+const EVENT_TYPE = /^[a-zA-Z][a-zA-Z0-9:._-]*$/;
 /** How long the node announces itself, as Selenium's --register-period; heartbeats register it later. */
 const REGISTER_PERIOD = 120_000;
 
@@ -257,7 +259,19 @@ export class Node {
     return !!tracked?.slot && tracked.hooks;
   }
 
-  fireSessionEvent(sessionId: string, eventType: string, payload: unknown) {
+  fireSessionEvent(sessionId: string, eventType: unknown, payload: unknown) {
+    // As LocalNode and SessionEventData, so that Selenium Grid's listeners can read the event.
+    if (typeof eventType !== 'string' || !EVENT_TYPE.test(eventType)) {
+      throw new errors.UnknownError(
+        'Event type must start with a letter and contain only alphanumeric characters, ' +
+          `colons, dots, underscores, or hyphens. Got: ${String(eventType)}`
+      );
+    }
+    payload = util.isPlainObject(payload) ? payload : {};
+    if (Object.values(payload as object).includes(null)) {
+      throw new errors.UnknownError('Event payload values must not be null');
+    }
+
     const timestamp = new Date().toISOString();
     this.#publish('session-event', {
       sessionId,
@@ -265,7 +279,7 @@ export class Node {
       nodeId: this.#status.nodeId,
       nodeUri: this.#status.externalUri,
       timestamp,
-      payload: payload && typeof payload === 'object' ? payload : {},
+      payload,
     });
     return { success: true, eventType, timestamp };
   }
